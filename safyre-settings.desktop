@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Comment=Wi-Fi, sound, screens, keyboard, look and everything else
+Exec=safyre-settings
+Icon=preferences-system
+Categories=Settings;
+Keywords=settings;preferences;display;keyboard;touchpad;wallpaper;about;
+StartupWMClass=safyre-settings

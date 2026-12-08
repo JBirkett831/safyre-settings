@@ -1,0 +1,19 @@
+//! Safyre Settings: every setting of a meniscus session, drawn as drops.
+//!
+//! `state` (pure, tested) → `scene` (items + click targets) → `render`
+//! (GL, the only place `unsafe` is allowed). Pages live in `pages/`, one
+//! module each, built from the widget kit in `ui`; anything that touches
+//! the computer goes through `sys` on the `worker` thread.
+
+pub mod app;
+pub mod meniscus;
+pub mod page;
+pub mod pages;
+pub mod render;
+pub mod scene;
+pub mod settings;
+pub mod state;
+pub mod sys;
+pub mod text;
+pub mod ui;
+pub mod worker;
