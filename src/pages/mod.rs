@@ -2,19 +2,23 @@
 //!
 //! To add a page: write `src/pages/<name>.rs` with a type implementing
 //! [`crate::page::Page`] (see `touch.rs` for a small one), add `pub mod
-//! <name>;` below, and point its entry in [`ALL`] at its constructor
-//! instead of `soon`.
+//! <name>;` below, and add its entry to [`ALL`].
 
 pub mod about;
+pub mod apps;
 pub mod bluetooth;
+pub mod bus;
+pub mod datetime;
 pub mod display;
 pub mod keyboard;
 pub mod look;
 pub mod notify;
+pub mod power;
 pub mod printers;
-pub mod soon;
+pub mod region;
 pub mod sound;
 pub mod touch;
+pub mod users;
 pub mod wifi;
 
 use crate::page::Page;
@@ -25,10 +29,6 @@ pub struct Entry {
     /// A system icon name (Adwaita / Breeze), drawn on its home bead.
     pub icon: &'static str,
     pub make: fn() -> Box<dyn Page>,
-}
-
-fn soon() -> Box<dyn Page> {
-    Box::new(soon::Soon)
 }
 
 pub const ALL: &[Entry] = &[
@@ -55,7 +55,7 @@ pub const ALL: &[Entry] = &[
     Entry {
         name: "Battery & Power",
         icon: "battery",
-        make: soon,
+        make: || Box::new(power::Power::default()),
     },
     Entry {
         name: "Keyboard",
@@ -80,22 +80,22 @@ pub const ALL: &[Entry] = &[
     Entry {
         name: "Lock & Users",
         icon: "system-users",
-        make: soon,
+        make: || Box::new(users::Users::default()),
     },
     Entry {
         name: "Date & Time",
         icon: "preferences-system-time",
-        make: soon,
+        make: || Box::new(datetime::DateTime::default()),
     },
     Entry {
         name: "Language & Region",
         icon: "preferences-desktop-locale",
-        make: soon,
+        make: || Box::new(region::Region::default()),
     },
     Entry {
         name: "Default & Startup Apps",
         icon: "applications-system",
-        make: soon,
+        make: || Box::new(apps::Apps::default()),
     },
     Entry {
         name: "Printers",

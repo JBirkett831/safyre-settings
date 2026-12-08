@@ -7,8 +7,10 @@ first result. Click a bead to zoom into its page; Esc, the back bead or the
 outer ring goes home. Changes apply at once — except a resolution change or
 turning a screen off, which goes back after 15 s unless you press Keep.
 
-Built so far: Display, Keyboard, Touchpad & Mouse, Wallpaper & Look, About.
-The other pages show "Coming soon".
+All fifteen pages are built: Wi-Fi & Network, Bluetooth, Sound, Display,
+Battery & Power, Keyboard, Touchpad & Mouse, Wallpaper & Look,
+Notifications, Lock & Users, Date & Time, Language & Region, Default &
+Startup Apps, Printers, About.
 
 ## Where settings go
 

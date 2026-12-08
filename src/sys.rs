@@ -77,6 +77,12 @@ pub trait Sys: Send + Sync {
     /// `$XDG_RUNTIME_DIR`.
     fn runtime_dir(&self) -> Option<PathBuf>;
     fn home(&self) -> PathBuf;
+    /// Like `run`, for something that may wait on the person: allowed two
+    /// minutes (a password dialog may be up). With `answers` it runs on a
+    /// pseudo-terminal of its own and types one answer at each prompt
+    /// (`passwd`); answers are never echoed or logged.
+    fn converse(&self, program: &str, args: &[&str], answers: &[&str]) -> Result<String, Failure>;
+    fn remove_file(&self, path: &Path) -> std::io::Result<()>;
 }
 
 /// A command that doesn't finish in this long is stopped.
@@ -113,8 +119,9 @@ fn first_line(text: &str) -> String {
         .collect()
 }
 
-impl Sys for RealSys {
-    fn run(&self, program: &str, args: &[&str]) -> Result<String, Failure> {
+impl RealSys {
+    /// Run `program`, stopping it after `timeout`.
+    fn run_for(program: &str, args: &[&str], timeout: Duration) -> Result<String, Failure> {
         let mut child = match Command::new(program)
             .args(args)
             .stdin(Stdio::null())
@@ -150,7 +157,7 @@ impl Sys for RealSys {
         let status = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break Some(s),
-                Ok(None) if start.elapsed() > TIMEOUT => {
+                Ok(None) if start.elapsed() > timeout => {
                     let _ = child.kill();
                     let _ = child.wait();
                     break None;
@@ -172,6 +179,24 @@ impl Sys for RealSys {
                 said: "it took too long and was stopped".into(),
             }),
         }
+    }
+}
+
+impl Sys for RealSys {
+    fn run(&self, program: &str, args: &[&str]) -> Result<String, Failure> {
+        RealSys::run_for(program, args, TIMEOUT)
+    }
+
+    fn converse(&self, program: &str, args: &[&str], answers: &[&str]) -> Result<String, Failure> {
+        if answers.is_empty() {
+            RealSys::run_for(program, args, crate::pty::LONG)
+        } else {
+            crate::pty::converse(program, args, answers)
+        }
+    }
+
+    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+        std::fs::remove_file(path)
     }
 
     fn read(&self, path: &Path) -> std::io::Result<String> {
@@ -323,6 +348,8 @@ pub struct FakeSys {
     pub files: Mutex<HashMap<PathBuf, String>>,
     /// Every command run, as `"program arg arg"`.
     pub ran: Mutex<Vec<String>>,
+    /// The answers given to each [`Sys::converse`], in order.
+    pub typed: Mutex<Vec<Vec<String>>>,
 }
 
 impl FakeSys {
@@ -388,6 +415,19 @@ impl Sys for FakeSys {
             .get(&line)
             .cloned()
             .unwrap_or_else(|| Err(Failure::Missing(program.to_string())))
+    }
+
+    fn converse(&self, program: &str, args: &[&str], answers: &[&str]) -> Result<String, Failure> {
+        let typed = answers.iter().map(|a| a.to_string()).collect();
+        self.typed.lock().unwrap().push(typed);
+        self.run(program, args)
+    }
+
+    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+        match self.files.lock().unwrap().remove(path) {
+            Some(_) => Ok(()),
+            None => Err(std::io::ErrorKind::NotFound.into()),
+        }
     }
 
     fn read(&self, path: &Path) -> std::io::Result<String> {
