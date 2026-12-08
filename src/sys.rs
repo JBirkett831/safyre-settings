@@ -327,7 +327,11 @@ fn run_lines(
 
 /// Write `text` to a temp file beside `path`, flush it to disk, then
 /// rename it over `path`: readers see the old file or the new, never half.
+/// A `path` that is a link (dotfiles kept elsewhere) has the file it
+/// points at replaced, not the link.
 pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let real = std::fs::canonicalize(path).ok();
+    let path = real.as_deref().unwrap_or(path);
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let name = path
@@ -531,6 +535,19 @@ mod tests {
         seen.sort();
         assert_eq!(seen, ["one", "two"]);
         assert_eq!(out.lines().count(), 2);
+    }
+
+    #[test]
+    fn atomic_write_keeps_a_link() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("dotfiles/config");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, "old").unwrap();
+        let link = d.path().join("config");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_atomic(&link, "new").unwrap();
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
     }
 
     #[test]
