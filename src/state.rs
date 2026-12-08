@@ -100,8 +100,9 @@ pub struct State {
     pub clock: Option<String>,
     /// Reads the local (hour, minute); tests swap it.
     pub clock_source: fn() -> Option<(u32, u32)>,
-    /// When the clock is read again (the next whole minute).
-    clock_due: Option<Instant>,
+    /// When the clock is read again (the next whole minute), on the
+    /// monotonic clock and on the wall clock (which moves during sleep).
+    clock_due: Option<(Instant, std::time::SystemTime)>,
 }
 
 impl Default for State {
@@ -288,7 +289,10 @@ impl State {
     }
 
     pub fn wake_at(&self) -> Option<Instant> {
-        let clock = self.clock_due.filter(|_| self.screen == Screen::Home);
+        let clock = self
+            .clock_due
+            .map(|(due, _)| due)
+            .filter(|_| self.screen == Screen::Home);
         self.pages
             .iter()
             .filter_map(|p| p.wake_at())
@@ -298,15 +302,24 @@ impl State {
 
     /// On the home screen, read the time when a new minute has begun.
     pub fn refresh_clock(&mut self, now: Instant) {
+        self.refresh_clock_at(now, std::time::SystemTime::now());
+    }
+
+    /// `refresh_clock` at a given wall-clock time.
+    pub fn refresh_clock_at(&mut self, now: Instant, wall: std::time::SystemTime) {
         if self.screen != Screen::Home {
             self.clock_due = None;
             return;
         }
-        if self.clock_due.is_some_and(|due| now < due) {
+        if self
+            .clock_due
+            .is_some_and(|(due, wall_due)| now < due && wall < wall_due)
+        {
             return;
         }
         self.clock = (self.clock_source)().map(|(h, m)| crate::clock::twelve_hour(h, m));
-        self.clock_due = Some(now + crate::clock::next_minute(std::time::SystemTime::now()));
+        let wait = crate::clock::next_minute(wall);
+        self.clock_due = Some((now + wait, wall + wait));
     }
 
     fn field_text(&self, id: Id, cx: &Cx) -> Option<String> {
@@ -716,6 +729,22 @@ mod tests {
         assert_eq!(s.clock.as_deref(), Some("3:42 PM"));
         s.refresh_clock(wake);
         assert_eq!(s.clock.as_deref(), Some("3:43 PM"));
+    }
+
+    #[test]
+    fn the_clock_catches_up_after_sleep() {
+        let mut s = State {
+            clock_source: || Some((9, 0)),
+            ..State::default()
+        };
+        let now = Instant::now();
+        let wall = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_020);
+        s.refresh_clock_at(now, wall);
+        assert_eq!(s.clock.as_deref(), Some("9:00 AM"));
+        // Asleep for an hour: the monotonic clock didn't move, the wall did.
+        s.clock_source = || Some((10, 0));
+        s.refresh_clock_at(now, wall + Duration::from_secs(3600));
+        assert_eq!(s.clock.as_deref(), Some("10:00 AM"));
     }
 
     #[test]
