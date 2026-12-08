@@ -39,6 +39,11 @@ fn app_header(name: &str) -> String {
     format!("[app-name=\"{q}\"]")
 }
 
+/// Whether an app name can go in a one-line `[app-name="X"]` header.
+fn fits_header(name: &str) -> bool {
+    !name.is_empty() && !name.chars().any(char::is_control)
+}
+
 /// The app a `[app-name="X"]` header names.
 fn app_of(header: &str) -> Option<String> {
     let inner = header
@@ -120,7 +125,7 @@ pub fn config(old: Option<&str>, include_safyre: bool, apps: &[String]) -> Strin
         }
     }
     let ends_blank = |s: &str| s.is_empty() || s.ends_with("\n\n");
-    for a in apps {
+    for a in apps.iter().filter(|a| fits_header(a)) {
         if !ends_blank(&out) {
             out.push('\n');
         }
@@ -142,7 +147,9 @@ pub fn app_names(json: &str) -> Vec<String> {
                 for (k, v) in m {
                     if k == "app_name" {
                         let name = v.as_str().or_else(|| v.get("data").and_then(Value::as_str));
-                        if let Some(n) = name.filter(|n| !n.is_empty())
+                        // A name with a line break in it would write
+                        // its own lines (`on-notify=exec …`) into the config.
+                        if let Some(n) = name.filter(|n| fits_header(n))
                             && !out.iter().any(|o| o == n)
                         {
                             out.push(n.to_string());
@@ -389,6 +396,16 @@ mod tests {
             app_names(r#"{"data":[[{"app_name":{"data":"Slack"}}]]}"#),
             ["Slack"]
         );
+    }
+
+    #[test]
+    fn app_names_cant_write_lines_of_their_own() {
+        let evil =
+            r#"[{"app_name":"x\"]\non-notify=exec rm -rf ~\n[app-name=\"y"},{"app_name":"ok"}]"#;
+        assert_eq!(app_names(evil), ["ok"]);
+        let c = config(None, false, &["a\nb=1".into(), "ok".into()]);
+        assert!(!c.contains("b=1"), "{c}");
+        assert!(c.contains("[app-name=\"ok\"]"), "{c}");
     }
 
     #[test]
