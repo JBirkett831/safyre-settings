@@ -94,6 +94,17 @@ pub fn command(program: &str) -> Command {
     c
 }
 
+/// A file's text, `None` if there's no such file. Any other failure (no
+/// permission, not UTF-8) is an error, so a caller doesn't take a file it
+/// couldn't read for an empty one and write over it.
+pub fn read_if_there(sys: &dyn Sys, path: &Path) -> std::io::Result<Option<String>> {
+    match sys.read(path) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// A command that doesn't finish in this long is stopped.
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -535,6 +546,16 @@ mod tests {
         seen.sort();
         assert_eq!(seen, ["one", "two"]);
         assert_eq!(out.lines().count(), 2);
+    }
+
+    #[test]
+    fn unreadable_is_not_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let sys = RealSys::from_env();
+        assert_eq!(read_if_there(&sys, &d.path().join("none")).unwrap(), None);
+        let bad = d.path().join("bad");
+        std::fs::write(&bad, b"\xff\xfe").unwrap();
+        assert!(read_if_there(&sys, &bad).is_err());
     }
 
     #[test]

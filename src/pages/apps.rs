@@ -503,7 +503,9 @@ impl Page for Apps {
                 if k == TERMINAL {
                     change(move |sys| {
                         let path = terminal_list(sys);
-                        let old = sys.read(&path).unwrap_or_default();
+                        let old = crate::sys::read_if_there(sys, &path)
+                            .map_err(|e| format!("The terminal wasn't changed: {e}."))?
+                            .unwrap_or_default();
                         sys.write_atomic(&path, &terminal_first(&old, &a.id))
                             .map_err(|e| format!("The terminal wasn't changed: {e}."))
                     })

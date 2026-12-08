@@ -198,7 +198,12 @@ pub fn read(sys: &dyn Sys) -> Snap {
 /// Write the user config for `silenced` (if it changed) and reload mako.
 fn apply(sys: &dyn Sys, silenced: &[String]) -> Result<(), String> {
     let path = user_config(sys);
-    let old = sys.read(&path).ok();
+    let old = crate::sys::read_if_there(sys, &path).map_err(|e| {
+        format!(
+            "{} can't be read ({e}), so it wasn't changed.",
+            path.display()
+        )
+    })?;
     let safyre = sys.read(Path::new(SAFYRE_CONFIG)).is_ok();
     let new = config(old.as_deref(), safyre, silenced);
     if old.as_deref() != Some(new.as_str()) {

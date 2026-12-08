@@ -561,11 +561,11 @@ impl Region {
 fn formats_job(locale: Option<String>) -> Job {
     Job::new(move |sys: &dyn Sys| {
         let path = conf_path(sys);
-        let old = sys.read(&path).unwrap_or_default();
-        Msg::Done(
+        let saved = crate::sys::read_if_there(sys, &path).and_then(|old| {
+            let old = old.unwrap_or_default();
             sys.write_atomic(&path, &with_formats(&old, locale.as_deref()))
-                .map_err(|e| format!("Your formats weren't saved: {e}.")),
-        )
+        });
+        Msg::Done(saved.map_err(|e| format!("Your formats weren't saved: {e}.")))
     })
 }
 
