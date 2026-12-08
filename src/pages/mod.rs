@@ -11,6 +11,7 @@ pub mod keyboard;
 pub mod look;
 pub mod soon;
 pub mod touch;
+pub mod wifi;
 
 use crate::page::Page;
 
@@ -30,7 +31,7 @@ pub const ALL: &[Entry] = &[
     Entry {
         name: "Wi-Fi & Network",
         icon: "network-wireless",
-        make: soon,
+        make: || Box::new(wifi::Wifi::default()),
     },
     Entry {
         name: "Bluetooth",

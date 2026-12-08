@@ -70,6 +70,9 @@ pub trait Page {
         Vec::new()
     }
 
+    /// The page was left (home, or another page opened): stop refreshing.
+    fn close(&mut self) {}
+
     /// What the page shows now, top to bottom.
     fn view(&self, cx: &Cx) -> Vec<Widget>;
 

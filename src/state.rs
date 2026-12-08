@@ -219,6 +219,11 @@ impl State {
         if i >= self.pages.len() {
             return vec![];
         }
+        if let Screen::Page(j) = self.screen
+            && j != i
+        {
+            self.pages[j].close();
+        }
         self.screen = Screen::Page(i);
         self.zoom = Some(Zoom {
             start: now,
@@ -234,6 +239,7 @@ impl State {
 
     pub fn home(&mut self, now: Instant) {
         if let Screen::Page(i) = self.screen {
+            self.pages[i].close();
             self.zoom = Some(Zoom {
                 start: now,
                 inward: false,

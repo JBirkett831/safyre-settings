@@ -47,6 +47,24 @@ impl std::fmt::Display for Failure {
 pub trait Sys: Send + Sync {
     /// Run `program` with `args`; what it printed, if it worked.
     fn run(&self, program: &str, args: &[&str]) -> Result<String, Failure>;
+    /// Like [`Sys::run`], but hands each line it prints (stdout and
+    /// stderr) to `line` as it comes, and waits up to `timeout`: for slow
+    /// commands whose progress matters (a Bluetooth passkey). The default
+    /// runs it and then hands over the lines (what [`FakeSys`] does).
+    fn run_lines(
+        &self,
+        program: &str,
+        args: &[&str],
+        timeout: Duration,
+        line: &mut dyn FnMut(&str),
+    ) -> Result<String, Failure> {
+        let _ = timeout;
+        let out = self.run(program, args);
+        if let Ok(text) = &out {
+            text.lines().for_each(&mut *line);
+        }
+        out
+    }
     fn read(&self, path: &Path) -> std::io::Result<String>;
     /// Replace `path` with `text` all at once (temp file + rename), making
     /// its folder if needed.
@@ -160,6 +178,16 @@ impl Sys for RealSys {
         std::fs::read_to_string(path)
     }
 
+    fn run_lines(
+        &self,
+        program: &str,
+        args: &[&str],
+        timeout: Duration,
+        line: &mut dyn FnMut(&str),
+    ) -> Result<String, Failure> {
+        run_lines(program, args, timeout, line)
+    }
+
     fn write_atomic(&self, path: &Path, text: &str) -> std::io::Result<()> {
         write_atomic(path, text)
     }
@@ -184,6 +212,82 @@ impl Sys for RealSys {
 
     fn home(&self) -> PathBuf {
         self.home.clone()
+    }
+}
+
+/// [`Sys::run_lines`] for real: both pipes feed one channel of lines.
+fn run_lines(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    line: &mut dyn FnMut(&str),
+) -> Result<String, Failure> {
+    use std::io::BufRead as _;
+    let failed = |said: String| Failure::Failed {
+        program: program.to_string(),
+        said,
+    };
+    let mut child = match Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Failure::Missing(program.to_string()));
+        }
+        Err(e) => return Err(failed(e.to_string())),
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let pipe = |r: Box<dyn std::io::Read + Send>| {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for l in std::io::BufReader::new(r).lines().map_while(Result::ok) {
+                if tx.send(l).is_err() {
+                    break;
+                }
+            }
+        })
+    };
+    let readers = [
+        child.stdout.take().map(|p| pipe(Box::new(p))),
+        child.stderr.take().map(|p| pipe(Box::new(p))),
+    ];
+    drop(tx);
+    let start = Instant::now();
+    let mut all = String::new();
+    let mut take = |l: String, all: &mut String| {
+        line(&l);
+        all.push_str(&l);
+        all.push('\n');
+    };
+    let status = loop {
+        while let Ok(l) = rx.try_recv() {
+            take(l, &mut all);
+        }
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if start.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => break None,
+        }
+    };
+    for r in readers.into_iter().flatten() {
+        let _ = r.join();
+    }
+    for l in rx.try_iter() {
+        take(l, &mut all);
+    }
+    match status {
+        Some(s) if s.success() => Ok(all),
+        Some(_) => Err(failed(first_line(&all))),
+        None => Err(failed("it took too long and was stopped".into())),
     }
 }
 
@@ -352,6 +456,23 @@ mod tests {
         assert_eq!(sys.run("echo", &["hi"]).unwrap(), "hi\n");
         let e = sys.run("sh", &["-c", "echo nope >&2; exit 3"]).unwrap_err();
         assert_eq!(e.sentence(), "sh didn't work: nope.");
+    }
+
+    #[test]
+    fn real_run_lines_streams() {
+        let sys = RealSys::from_env();
+        let mut seen = Vec::new();
+        let out = sys
+            .run_lines(
+                "sh",
+                &["-c", "echo one; echo two >&2"],
+                Duration::from_secs(5),
+                &mut |l| seen.push(l.to_string()),
+            )
+            .unwrap();
+        seen.sort();
+        assert_eq!(seen, ["one", "two"]);
+        assert_eq!(out.lines().count(), 2);
     }
 
     #[test]
