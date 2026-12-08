@@ -97,6 +97,12 @@ pub trait Page {
         None
     }
 
+    /// A field this page wants typed into now (it just asked for
+    /// something); asked once after each event and reply.
+    fn take_focus(&mut self) -> Option<crate::ui::Id> {
+        None
+    }
+
     /// Extra words search should find this page by (its widget labels are
     /// searched too, but only once it has loaded).
     fn words(&self) -> &'static [&'static str] {

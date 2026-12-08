@@ -265,15 +265,42 @@ impl State {
     /// Send `ev` to the page showing.
     pub fn event(&mut self, ev: Event, now: Instant) -> Jobs {
         match self.page() {
-            Some(i) => tag(i, self.pages[i].on_event(ev, &Cx { now })),
+            Some(i) => {
+                let jobs = tag(i, self.pages[i].on_event(ev, &Cx { now }));
+                self.claim_focus(i, now);
+                jobs
+            }
             None => vec![],
         }
     }
 
     pub fn reply(&mut self, page: usize, reply: Reply, now: Instant) -> Jobs {
         match self.pages.get_mut(page) {
-            Some(p) => tag(page, p.on_reply(reply, &Cx { now })),
+            Some(p) => {
+                let jobs = tag(page, p.on_reply(reply, &Cx { now }));
+                self.claim_focus(page, now);
+                jobs
+            }
             None => vec![],
+        }
+    }
+
+    /// If page `i` (showing) wants a field typed into, focus it and
+    /// scroll it into view.
+    fn claim_focus(&mut self, i: usize, now: Instant) {
+        let Some(id) = self.pages[i].take_focus() else {
+            return;
+        };
+        if self.page() != Some(i) {
+            return;
+        }
+        let label = self.view(&Cx { now }).into_iter().find_map(|w| match w {
+            Widget::Field { id: f, label, .. } if f == id => Some(label),
+            _ => None,
+        });
+        if let Some(label) = label {
+            self.focus = Some(id);
+            self.seek = Some(label);
         }
     }
 
@@ -572,6 +599,10 @@ mod tests {
             self.events.lock().unwrap().push(ev);
             vec![]
         }
+        fn take_focus(&mut self) -> Option<Id> {
+            let asked = self.events.lock().unwrap().last() == Some(&Event::Click(9));
+            asked.then_some(1)
+        }
     }
 
     fn probe() -> (State, Arc<Mutex<Vec<Event>>>) {
@@ -642,6 +673,20 @@ mod tests {
         assert_eq!(s.search.as_deref(), Some("k"));
         s.escape(now);
         assert!(s.search.is_none());
+    }
+
+    #[test]
+    fn a_page_asking_for_a_password_gets_typing() {
+        let now = Instant::now();
+        let (mut s, events) = probe();
+        s.open(0, now);
+        // A click on the probe's row makes it ask for field 1.
+        s.click(Target::Row(9), 0.0, now);
+        assert_eq!(s.focus, Some(1));
+        assert_eq!(s.seek.as_deref(), Some("Name"));
+        s.type_text("x", now);
+        assert!(s.search.is_none() && s.page() == Some(0));
+        assert_eq!(events.lock().unwrap().last(), Some(&Event::Edit(1, "x".into())));
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Wi-Fi & Network: the Wi-Fi radio, nearby networks (join, forget, a
-//! hidden one), wired status and VPNs (on/off, import), all through
+//! Wi-Fi & Network: the Wi-Fi radio, nearby networks (join with a
+//! password, or a user name and password; forget; a hidden one), wired status and VPNs (on/off, import), all through
 //! `nmcli` in its terse, escaped form. Refreshes every few seconds while
 //! open.
 
@@ -26,6 +26,7 @@ const OTHER_NAME: Id = 6;
 const OTHER_PASS: Id = 7;
 const OTHER_JOIN: Id = 8;
 const IMPORT: Id = 9;
+const USER: Id = 10;
 /// Nearby networks: `NET + i`.
 const NET: Id = 100;
 /// Saved networks not nearby: `SAVED + i`.
@@ -285,6 +286,13 @@ pub fn read(sys: &dyn Sys, known: HashMap<String, String>, rescan: bool) -> Snap
     snap
 }
 
+/// The uuid in nmcli's "Connection 'x' (uuid) successfully added."
+fn added_uuid(said: &str) -> Option<String> {
+    let start = said.rfind('(')? + 1;
+    let end = start + said[start..].find(')')?;
+    Some(said[start..end].to_string())
+}
+
 /// What an nmcli failure means for a join.
 fn needs_password(said: &str) -> bool {
     let s = said.to_lowercase();
@@ -313,7 +321,12 @@ pub struct Wifi {
     asking: Option<String>,
     /// The ask says the last try was wrong.
     wrong: bool,
+    /// The asked-for network wants a user name too (802.1X).
+    enterprise: bool,
+    user: String,
     password: String,
+    /// A field to type into next (taken by the app).
+    focus: Option<Id>,
     /// The "Other network…" form is open.
     other: bool,
     other_name: String,
@@ -397,13 +410,6 @@ impl Wifi {
                 },
             );
         }
-        if net.enterprise() {
-            self.status = Some(format!(
-                "“{}” needs a user name as well as a password; that can't be set here yet.",
-                net.ssid
-            ));
-            return vec![];
-        }
         if net.secure() {
             self.ask(net.ssid, false);
             return vec![];
@@ -422,35 +428,91 @@ impl Wifi {
     }
 
     fn ask(&mut self, ssid: String, wrong: bool) {
+        self.enterprise = self
+            .nets()
+            .iter()
+            .find(|n| n.ssid == ssid)
+            .is_some_and(Net::enterprise);
         self.asking = Some(ssid);
         self.wrong = wrong;
         self.password.clear();
+        if !self.enterprise {
+            self.user.clear();
+        }
         self.other = false;
+        self.status = None;
+        self.focus = Some(if self.enterprise && self.user.is_empty() {
+            USER
+        } else {
+            PASSWORD
+        });
     }
 
     fn join_with_password(&mut self) -> Vec<Job> {
         let Some(ssid) = self.asking.clone() else {
             return vec![];
         };
-        let pw = std::mem::take(&mut self.password);
-        if pw.is_empty() {
+        let user = self.user.trim().to_string();
+        if self.enterprise && user.is_empty() {
+            self.focus = Some(USER);
             return vec![];
         }
+        if self.password.is_empty() {
+            self.focus = Some(PASSWORD);
+            return vec![];
+        }
+        let pw = std::mem::take(&mut self.password);
         self.asking = None;
+        let enterprise = self.enterprise;
         let saved = self.saved(&ssid).map(|c| c.uuid.clone());
         self.act(format!("Joining “{ssid}”…"), move |sys| {
+            let up = |uuid: &str| {
+                sys.run(
+                    "nmcli",
+                    &["--wait", WAIT, "connection", "up", "uuid", uuid],
+                )
+            };
             let r = match saved {
                 // Already saved with a wrong password: fix it, then join.
-                Some(uuid) => sys
+                Some(uuid) => {
+                    let fix: &[&str] = if enterprise {
+                        &["802-1x.identity", &user, "802-1x.password", &pw]
+                    } else {
+                        &["wifi-sec.psk", &pw]
+                    };
+                    let args = [&["connection", "modify", "uuid", &uuid][..], fix].concat();
+                    sys.run("nmcli", &args).and_then(|_| up(&uuid))
+                }
+                // A user name and password: the usual PEAP/MSCHAPv2 setup.
+                None if enterprise => sys
                     .run(
                         "nmcli",
-                        &["connection", "modify", "uuid", &uuid, "wifi-sec.psk", &pw],
+                        &[
+                            "connection",
+                            "add",
+                            "type",
+                            "wifi",
+                            "ifname",
+                            "*",
+                            "con-name",
+                            &ssid,
+                            "ssid",
+                            &ssid,
+                            "wifi-sec.key-mgmt",
+                            "wpa-eap",
+                            "802-1x.eap",
+                            "peap",
+                            "802-1x.phase2-auth",
+                            "mschapv2",
+                            "802-1x.identity",
+                            &user,
+                            "802-1x.password",
+                            &pw,
+                        ],
                     )
-                    .and_then(|_| {
-                        sys.run(
-                            "nmcli",
-                            &["--wait", WAIT, "connection", "up", "uuid", &uuid],
-                        )
+                    .and_then(|said| match added_uuid(&said) {
+                        Some(uuid) => up(&uuid),
+                        None => up(&ssid),
                     }),
                 None => sys.run(
                     "nmcli",
@@ -565,6 +627,7 @@ impl Page for Wifi {
     fn close(&mut self) {
         self.next = None;
         self.asking = None;
+        self.focus = None;
         self.password.clear();
         self.other_pass.clear();
     }
@@ -586,11 +649,14 @@ impl Page for Wifi {
             return v;
         };
         if let Some(ssid) = &self.asking {
-            v.push(ask(if self.wrong {
-                format!("That password didn't work for “{ssid}”. Try again?")
-            } else {
-                format!("“{ssid}” needs its password.")
+            v.push(ask(match (self.wrong, self.enterprise) {
+                (true, _) => format!("That didn't work for “{ssid}”. Try again?"),
+                (false, true) => format!("“{ssid}” needs a user name and password."),
+                (false, false) => format!("“{ssid}” needs its password."),
             }));
+            if self.enterprise {
+                v.push(field(USER, "User name", &self.user));
+            }
             v.push(
                 field(PASSWORD, "Password", &self.password)
                     .password()
@@ -721,6 +787,15 @@ impl Page for Wifi {
                 };
                 self.forget(c.uuid, c.name)
             }
+            Event::Edit(USER, t) => {
+                self.user = t;
+                vec![]
+            }
+            Event::Submit(USER, t) => {
+                self.user = t;
+                self.focus = Some(PASSWORD);
+                vec![]
+            }
             Event::Edit(PASSWORD, t) => {
                 self.password = t;
                 vec![]
@@ -740,6 +815,7 @@ impl Page for Wifi {
             Event::Click(OTHER) => {
                 self.other = true;
                 self.asking = None;
+                self.focus = Some(OTHER_NAME);
                 vec![]
             }
             Event::Edit(OTHER_NAME, t) => {
@@ -799,6 +875,10 @@ impl Page for Wifi {
 
     fn wake_at(&self) -> Option<Instant> {
         self.next
+    }
+
+    fn take_focus(&mut self) -> Option<Id> {
+        self.focus.take()
     }
 
     fn words(&self) -> &'static [&'static str] {
@@ -951,6 +1031,59 @@ mod tests {
             )
         );
         assert!(p.asking.is_none() && p.busy.is_none() && p.status.is_none());
+    }
+
+    #[test]
+    fn asking_focuses_the_password() {
+        let sys = sys();
+        let cx = Cx::now();
+        let mut p = Wifi::default();
+        opened(&mut p, &sys, &cx);
+        let i = p.nets().iter().position(|n| n.ssid == "Neighbour").unwrap();
+        send(&mut p, Event::Click(NET + i as Id), &sys, &cx);
+        assert_eq!(p.take_focus(), Some(PASSWORD));
+        assert_eq!(p.take_focus(), None, "taken once");
+        send(&mut p, Event::Click(OTHER), &sys, &cx);
+        assert_eq!(p.take_focus(), Some(OTHER_NAME));
+    }
+
+    #[test]
+    fn enterprise_asks_user_and_password_then_joins() {
+        let sys = sys();
+        let add = "nmcli connection add type wifi ifname * con-name Corp ssid Corp \
+                   wifi-sec.key-mgmt wpa-eap 802-1x.eap peap 802-1x.phase2-auth mschapv2 \
+                   802-1x.identity ana 802-1x.password s3cret";
+        sys.answer(
+            add,
+            "Connection 'Corp' (c0ffee-1) successfully added.\n",
+        )
+        .answer("nmcli --wait 15 connection up uuid c0ffee-1", "");
+        let cx = Cx::now();
+        let mut p = Wifi::default();
+        opened(&mut p, &sys, &cx);
+        let i = p.nets().iter().position(|n| n.ssid == "Corp").unwrap();
+        send(&mut p, Event::Click(NET + i as Id), &sys, &cx);
+        let v = p.view(&cx);
+        assert_eq!(v[0], ask("“Corp” needs a user name and password."));
+        assert!(matches!(&v[1], Widget::Field { id: USER, .. }));
+        assert_eq!(p.take_focus(), Some(USER));
+        // Enter on the user name moves on to the password.
+        send(&mut p, Event::Submit(USER, "ana".into()), &sys, &cx);
+        assert_eq!(p.take_focus(), Some(PASSWORD));
+        send(&mut p, Event::Submit(PASSWORD, "s3cret".into()), &sys, &cx);
+        let ran = sys.ran();
+        assert!(ran.contains(&add.to_string()), "{ran:?}");
+        assert!(ran.contains(&"nmcli --wait 15 connection up uuid c0ffee-1".to_string()));
+        assert!(p.asking.is_none() && p.status.is_none(), "{:?}", p.status);
+    }
+
+    #[test]
+    fn added_uuid_reads_nmcli() {
+        assert_eq!(
+            added_uuid("Connection 'A (b)' (1-2-3) successfully added.").as_deref(),
+            Some("1-2-3")
+        );
+        assert_eq!(added_uuid("nothing"), None);
     }
 
     #[test]
