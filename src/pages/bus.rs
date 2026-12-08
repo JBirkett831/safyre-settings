@@ -42,6 +42,8 @@ pub fn call(
     let mut a = vec![
         "--json=short",
         "--timeout=120",
+        // Values may start with `-` (a name like "-x"): not options.
+        "--",
         "call",
         service,
         path,
@@ -71,6 +73,7 @@ pub fn set_str(
         "busctl",
         &[
             "--timeout=120",
+            "--",
             "set-property",
             service,
             path,
@@ -101,10 +104,15 @@ mod tests {
         assert_eq!(v[1].as_str(), Some("x"));
         assert!(v[2].is_null());
         sys.answer(
-            "busctl --json=short --timeout=120 call s /p i M s me",
+            "busctl --json=short --timeout=120 -- call s /p i M s me",
             "{\"type\":\"o\",\"data\":[\"/u/1\"]}\n",
         );
         let r = call(&sys, "s", "/p", "i", "M", "s", &["me"]).unwrap();
         assert_eq!(r[0].as_str(), Some("/u/1"));
+        sys.answer(
+            "busctl --json=short --timeout=120 -- call s /p i M s -x",
+            "",
+        );
+        assert!(call(&sys, "s", "/p", "i", "M", "s", &["-x"]).is_ok());
     }
 }

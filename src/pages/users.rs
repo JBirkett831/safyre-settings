@@ -398,7 +398,7 @@ mod tests {
         let sys = FakeSys::new();
         sys.answer("id -un", "safyre\n");
         sys.answer(
-            "busctl --json=short --timeout=120 call org.freedesktop.Accounts /org/freedesktop/Accounts org.freedesktop.Accounts FindUserByName s safyre",
+            "busctl --json=short --timeout=120 -- call org.freedesktop.Accounts /org/freedesktop/Accounts org.freedesktop.Accounts FindUserByName s safyre",
             "{\"type\":\"o\",\"data\":[\"/org/freedesktop/Accounts/User1000\"]}\n",
         );
         sys.answer(
@@ -437,11 +437,11 @@ mod tests {
     fn sets_name_picture_and_lock() {
         let sys = fake();
         sys.answer(
-            "busctl --json=short --timeout=120 call org.freedesktop.Accounts /org/freedesktop/Accounts/User1000 org.freedesktop.Accounts.User SetRealName s Sam Safyre",
+            "busctl --json=short --timeout=120 -- call org.freedesktop.Accounts /org/freedesktop/Accounts/User1000 org.freedesktop.Accounts.User SetRealName s Sam Safyre",
             "",
         );
         sys.answer(
-            "busctl --json=short --timeout=120 call org.freedesktop.Accounts /org/freedesktop/Accounts/User1000 org.freedesktop.Accounts.User SetIconFile s /fake/home/Pictures/me.jpg",
+            "busctl --json=short --timeout=120 -- call org.freedesktop.Accounts /org/freedesktop/Accounts/User1000 org.freedesktop.Accounts.User SetIconFile s /fake/home/Pictures/me.jpg",
             "",
         );
         let cx = Cx::now();

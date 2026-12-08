@@ -504,7 +504,7 @@ mod tests {
     fn sets_mode_limit_and_idle_times() {
         let sys = fake();
         sys.answer(
-            "busctl --timeout=120 set-property net.hadess.PowerProfiles /net/hadess/PowerProfiles net.hadess.PowerProfiles ActiveProfile s performance",
+            "busctl --timeout=120 -- set-property net.hadess.PowerProfiles /net/hadess/PowerProfiles net.hadess.PowerProfiles ActiveProfile s performance",
             "",
         );
         sys.answer(
