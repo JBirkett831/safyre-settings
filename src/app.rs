@@ -166,6 +166,7 @@ impl App {
         let size = gpu.window.inner_size();
         let (w, h) = (size.width as f32 / scale, size.height as f32 / scale);
         renderer.set_scale(scale);
+        self.state.refresh_clock(Instant::now());
         self.scene = scene::build(&mut self.state, w, h, Instant::now());
         let t = self.started.elapsed().as_secs_f32();
         let pulse = 1.0 + 0.2 * (t * std::f32::consts::TAU / 2.2).sin();

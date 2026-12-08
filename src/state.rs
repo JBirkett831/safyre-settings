@@ -96,6 +96,12 @@ pub struct State {
     pub zoom: Option<Zoom>,
     drag: Option<Drag>,
     wheel: f32,
+    /// The time shown on the home screen ("3:42 PM"), if it could be read.
+    pub clock: Option<String>,
+    /// Reads the local (hour, minute); tests swap it.
+    pub clock_source: fn() -> Option<(u32, u32)>,
+    /// When the clock is read again (the next whole minute).
+    clock_due: Option<Instant>,
 }
 
 impl Default for State {
@@ -122,6 +128,9 @@ impl State {
             zoom: None,
             drag: None,
             wheel: 0.0,
+            clock: None,
+            clock_source: crate::clock::local_now,
+            clock_due: None,
         }
     }
 
@@ -279,7 +288,25 @@ impl State {
     }
 
     pub fn wake_at(&self) -> Option<Instant> {
-        self.pages.iter().filter_map(|p| p.wake_at()).min()
+        let clock = self.clock_due.filter(|_| self.screen == Screen::Home);
+        self.pages
+            .iter()
+            .filter_map(|p| p.wake_at())
+            .chain(clock)
+            .min()
+    }
+
+    /// On the home screen, read the time when a new minute has begun.
+    pub fn refresh_clock(&mut self, now: Instant) {
+        if self.screen != Screen::Home {
+            self.clock_due = None;
+            return;
+        }
+        if self.clock_due.is_some_and(|due| now < due) {
+            return;
+        }
+        self.clock = (self.clock_source)().map(|(h, m)| crate::clock::twelve_hour(h, m));
+        self.clock_due = Some(now + crate::clock::next_minute(std::time::SystemTime::now()));
     }
 
     fn field_text(&self, id: Id, cx: &Cx) -> Option<String> {
@@ -671,5 +698,44 @@ mod tests {
         assert_eq!(s.scroll, 100.0);
         s.wheel(Target::Empty, -900.0, now);
         assert_eq!(s.scroll, 0.0);
+    }
+    #[test]
+    fn home_shows_the_time_and_wakes_for_the_next_minute() {
+        let mut s = State {
+            clock_source: || Some((15, 42)),
+            ..State::default()
+        };
+        let now = Instant::now();
+        s.refresh_clock(now);
+        assert_eq!(s.clock.as_deref(), Some("3:42 PM"));
+        let wake = s.wake_at().unwrap();
+        assert!(wake > now && wake <= now + Duration::from_secs(60));
+        // Not read again before the minute is up.
+        s.clock_source = || Some((15, 43));
+        s.refresh_clock(now);
+        assert_eq!(s.clock.as_deref(), Some("3:42 PM"));
+        s.refresh_clock(wake);
+        assert_eq!(s.clock.as_deref(), Some("3:43 PM"));
+    }
+
+    #[test]
+    fn no_clock_when_the_time_cant_be_read() {
+        let mut s = State {
+            clock_source: || None,
+            ..State::default()
+        };
+        s.refresh_clock(Instant::now());
+        assert_eq!(s.clock, None);
+    }
+
+    #[test]
+    fn the_clock_sleeps_on_a_page() {
+        let mut s = State {
+            clock_source: || Some((1, 2)),
+            screen: Screen::Page(0),
+            ..State::default()
+        };
+        s.refresh_clock(Instant::now());
+        assert_eq!(s.clock, None);
     }
 }

@@ -365,7 +365,8 @@ fn home(state: &mut State, scene: &mut Scene, frame: Oval, e: f32) {
         return;
     }
 
-    centred(items, cx, cy - 18.0, "Settings", HOME_TITLE, 0.08, alpha);
+    let title = state.clock.as_deref().unwrap_or("Settings");
+    centred(items, cx, cy - 18.0, title, HOME_TITLE, 0.08, alpha);
     centred(items, cx, cy + 14.0, "Type to search", SMALL, 0.55, alpha);
     for (i, entry) in pages::ALL.iter().enumerate() {
         let (bx, by) = bead_at(frame, i);
@@ -940,6 +941,25 @@ mod tests {
             assert_eq!(hit(&scene, x, y), Target::Page(i), "bead {i}");
         }
         assert_eq!(hit(&scene, 2.0, 2.0), Target::Outside);
+    }
+
+    fn has_text(scene: &Scene, want: &str) -> bool {
+        scene
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Text { text, .. } if text == want))
+    }
+
+    #[test]
+    fn home_title_is_the_time_or_settings() {
+        let mut s = State::default();
+        s.clock = Some("3:42 PM".into());
+        let scene = built(&mut s);
+        assert!(has_text(&scene, "3:42 PM"));
+        assert!(!has_text(&scene, "Settings"));
+        assert!(has_text(&scene, "Type to search"));
+        s.clock = None;
+        assert!(has_text(&built(&mut s), "Settings"));
     }
 
     struct Many;

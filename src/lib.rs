@@ -6,6 +6,7 @@
 //! the computer goes through `sys` on the `worker` thread.
 
 pub mod app;
+pub mod clock;
 pub mod meniscus;
 pub mod page;
 pub mod pages;
