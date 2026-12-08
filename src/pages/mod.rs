@@ -6,6 +6,7 @@
 //! instead of `soon`.
 
 pub mod about;
+pub mod bluetooth;
 pub mod display;
 pub mod keyboard;
 pub mod look;
@@ -36,7 +37,7 @@ pub const ALL: &[Entry] = &[
     Entry {
         name: "Bluetooth",
         icon: "bluetooth",
-        make: soon,
+        make: || Box::new(bluetooth::Bluetooth::default()),
     },
     Entry {
         name: "Sound",
