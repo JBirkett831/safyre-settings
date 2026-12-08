@@ -5,7 +5,7 @@
 
 use std::{
     io::{Read as _, Write as _},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -67,7 +67,7 @@ pub fn converse(program: &str, args: &[&str], answers: &[&str]) -> Result<String
     tcsetattr(&slave, OptionalActions::Now, &t).map_err(|e| io(e.into()))?;
     let slave = std::fs::File::from(slave);
     let mut child = {
-        let mut cmd = Command::new("setsid");
+        let mut cmd = crate::sys::command("setsid");
         cmd.arg("--ctty")
             .arg(program)
             .args(args)

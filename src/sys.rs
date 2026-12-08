@@ -85,6 +85,15 @@ pub trait Sys: Send + Sync {
     fn remove_file(&self, path: &Path) -> std::io::Result<()>;
 }
 
+/// `program`, set to speak untranslated English: pages read what tools
+/// print (`lpstat`, nmcli's errors, `passwd`), which a chosen language
+/// would otherwise translate.
+pub fn command(program: &str) -> Command {
+    let mut c = Command::new(program);
+    c.env("LC_ALL", "C.UTF-8").env_remove("LANGUAGE");
+    c
+}
+
 /// A command that doesn't finish in this long is stopped.
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -122,7 +131,7 @@ fn first_line(text: &str) -> String {
 impl RealSys {
     /// Run `program`, stopping it after `timeout`.
     fn run_for(program: &str, args: &[&str], timeout: Duration) -> Result<String, Failure> {
-        let mut child = match Command::new(program)
+        let mut child = match command(program)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -252,7 +261,7 @@ fn run_lines(
         program: program.to_string(),
         said,
     };
-    let mut child = match Command::new(program)
+    let mut child = match command(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -496,6 +505,15 @@ mod tests {
         assert_eq!(sys.run("echo", &["hi"]).unwrap(), "hi\n");
         let e = sys.run("sh", &["-c", "echo nope >&2; exit 3"]).unwrap_err();
         assert_eq!(e.sentence(), "sh didn't work: nope.");
+    }
+
+    #[test]
+    fn commands_speak_untranslated() {
+        let sys = RealSys::from_env();
+        let out = sys
+            .run("sh", &["-c", "echo \"$LC_ALL|${LANGUAGE-unset}\""])
+            .unwrap();
+        assert_eq!(out, "C.UTF-8|unset\n");
     }
 
     #[test]
