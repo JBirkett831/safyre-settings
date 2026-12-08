@@ -6,6 +6,7 @@
 //! instead of `soon`.
 
 pub mod about;
+pub mod apps;
 pub mod bus;
 pub mod datetime;
 pub mod display;
@@ -95,7 +96,7 @@ pub const ALL: &[Entry] = &[
     Entry {
         name: "Default & Startup Apps",
         icon: "applications-system",
-        make: soon,
+        make: || Box::new(apps::Apps::default()),
     },
     Entry {
         name: "Printers",
