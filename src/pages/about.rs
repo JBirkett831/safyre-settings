@@ -199,7 +199,7 @@ impl Page for About {
                 self.status = Some(("Renaming…".into(), false));
                 vec![Job::new(move |sys| {
                     Msg::Renamed(
-                        sys.run("hostnamectl", &["set-hostname", &t])
+                        sys.converse("hostnamectl", &["set-hostname", "--", &t], &[])
                             .map(|_| t)
                             .map_err(|e| e.sentence()),
                     )
@@ -312,7 +312,7 @@ mod tests {
             p.status,
             Some(("hostnamectl isn't installed.".into(), true))
         );
-        sys.answer("hostnamectl set-hostname Lake", "");
+        sys.answer("hostnamectl set-hostname -- Lake", "");
         send(&mut p, Event::Submit(NAME, "Lake".into()), &sys, &cx);
         assert_eq!(
             p.status,
