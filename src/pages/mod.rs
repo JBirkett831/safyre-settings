@@ -13,6 +13,7 @@ pub mod look;
 pub mod power;
 pub mod soon;
 pub mod touch;
+pub mod users;
 
 use crate::page::Page;
 
@@ -77,7 +78,7 @@ pub const ALL: &[Entry] = &[
     Entry {
         name: "Lock & Users",
         icon: "system-users",
-        make: soon,
+        make: || Box::new(users::Users::default()),
     },
     Entry {
         name: "Date & Time",
