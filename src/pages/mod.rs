@@ -11,6 +11,7 @@ pub mod display;
 pub mod keyboard;
 pub mod look;
 pub mod notify;
+pub mod printers;
 pub mod soon;
 pub mod sound;
 pub mod touch;
@@ -99,7 +100,7 @@ pub const ALL: &[Entry] = &[
     Entry {
         name: "Printers",
         icon: "printer",
-        make: soon,
+        make: || Box::new(printers::Printers::default()),
     },
     Entry {
         name: "About",
