@@ -10,6 +10,7 @@ pub mod bluetooth;
 pub mod display;
 pub mod keyboard;
 pub mod look;
+pub mod notify;
 pub mod soon;
 pub mod sound;
 pub mod touch;
@@ -73,7 +74,7 @@ pub const ALL: &[Entry] = &[
     Entry {
         name: "Notifications",
         icon: "preferences-desktop-notification",
-        make: soon,
+        make: || Box::new(notify::Notify::default()),
     },
     Entry {
         name: "Lock & Users",
