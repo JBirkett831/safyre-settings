@@ -12,6 +12,7 @@ pub mod display;
 pub mod keyboard;
 pub mod look;
 pub mod power;
+pub mod region;
 pub mod soon;
 pub mod touch;
 pub mod users;
@@ -89,7 +90,7 @@ pub const ALL: &[Entry] = &[
     Entry {
         name: "Language & Region",
         icon: "preferences-desktop-locale",
-        make: soon,
+        make: || Box::new(region::Region::default()),
     },
     Entry {
         name: "Default & Startup Apps",
