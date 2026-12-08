@@ -6,9 +6,11 @@
 //! instead of `soon`.
 
 pub mod about;
+pub mod bus;
 pub mod display;
 pub mod keyboard;
 pub mod look;
+pub mod power;
 pub mod soon;
 pub mod touch;
 
@@ -50,7 +52,7 @@ pub const ALL: &[Entry] = &[
     Entry {
         name: "Battery & Power",
         icon: "battery",
-        make: soon,
+        make: || Box::new(power::Power::default()),
     },
     Entry {
         name: "Keyboard",
