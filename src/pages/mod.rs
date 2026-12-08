@@ -7,6 +7,7 @@
 
 pub mod about;
 pub mod bus;
+pub mod datetime;
 pub mod display;
 pub mod keyboard;
 pub mod look;
@@ -83,7 +84,7 @@ pub const ALL: &[Entry] = &[
     Entry {
         name: "Date & Time",
         icon: "preferences-system-time",
-        make: soon,
+        make: || Box::new(datetime::DateTime::default()),
     },
     Entry {
         name: "Language & Region",
