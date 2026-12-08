@@ -11,6 +11,7 @@ pub mod display;
 pub mod keyboard;
 pub mod look;
 pub mod soon;
+pub mod sound;
 pub mod touch;
 pub mod wifi;
 
@@ -42,7 +43,7 @@ pub const ALL: &[Entry] = &[
     Entry {
         name: "Sound",
         icon: "audio-volume-high",
-        make: soon,
+        make: || Box::new(sound::Sound::default()),
     },
     Entry {
         name: "Display",
