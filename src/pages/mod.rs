@@ -18,6 +18,7 @@ pub mod printers;
 pub mod region;
 pub mod sound;
 pub mod touch;
+pub mod updates;
 pub mod users;
 pub mod wifi;
 
@@ -103,6 +104,11 @@ pub const ALL: &[Entry] = &[
         make: || Box::new(printers::Printers::default()),
     },
     Entry {
+        name: "Updates",
+        icon: "software-update-available",
+        make: || Box::new(updates::Updates::default()),
+    },
+    Entry {
         name: "About",
         icon: "help-about",
         make: || Box::new(about::About::default()),
@@ -129,8 +135,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fifteen_pages_all_make() {
-        assert_eq!(ALL.len(), 15);
+    fn sixteen_pages_all_make() {
+        assert_eq!(ALL.len(), 16);
         let cx = crate::page::Cx::now();
         for e in ALL {
             assert!(!(e.make)().view(&cx).is_empty(), "{}", e.name);
@@ -142,6 +148,7 @@ mod tests {
         assert_eq!(find("display"), Some(3));
         assert_eq!(find("wallpaper-look"), Some(7));
         assert_eq!(find("touch"), Some(6));
+        assert_eq!(find("updates"), Some(14));
         assert_eq!(find("nope"), None);
     }
 }

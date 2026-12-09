@@ -1,16 +1,16 @@
 # Safyre Settings
 
 Safyre's settings app, replacing Plasma's System Settings in a meniscus
-session. The window is a drop; the fifteen pages are beads on a ring round
+session. The window is a drop; the sixteen pages are beads on a ring round
 "Settings". Type anywhere to search pages and settings; Enter opens the
 first result. Click a bead to zoom into its page; Esc, the back bead or the
 outer ring goes home. Changes apply at once — except a resolution change or
 turning a screen off, which goes back after 15 s unless you press Keep.
 
-All fifteen pages are built: Wi-Fi & Network, Bluetooth, Sound, Display,
+All sixteen pages are built: Wi-Fi & Network, Bluetooth, Sound, Display,
 Battery & Power, Keyboard, Touchpad & Mouse, Wallpaper & Look,
 Notifications, Lock & Users, Date & Time, Language & Region, Default &
-Startup Apps, Printers, About.
+Startup Apps, Printers, Updates, About.
 
 ## Where settings go
 
@@ -22,6 +22,10 @@ Startup Apps, Printers, About.
 - `meniscus --list-bindings` — the shortcut list (view only).
 - `brightnessctl -d apple-panel-bl`, `gsettings` (color-scheme,
   text-scaling-factor, cursor-size), `hostnamectl`, `rpm -q`.
+- `~/.local/state/safyre/updates.json` — what the Updates page shows. Written
+  by `safyre-updates` (`/usr/libexec/safyre-updates`, run by systemd user
+  units); the page only starts those units and reads the file and PackageKit's
+  and Flatpak's cached lists.
 
 A missing tool or failed command shows as a plain sentence on its page.
 
