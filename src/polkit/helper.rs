@@ -24,13 +24,16 @@
 //! escaping; polkit skips the `\n` only if the reply already ends in one).
 //! The helper reads it with `fgets` and strips the one trailing `\n`.
 //!
-//! Tests (and only tests) can set `SAFYRE_POLKIT_HELPER` to a program that is
-//! spawned like the setuid helper instead of using the socket.
+//! A check can be stopped from another thread ([`Canceller`]): that shuts
+//! the socket or kills the spawned helper, so a blocked [`HelperSession::next`]
+//! returns `Failure` at once instead of waiting for PAM.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 const SOCKET: &str = "/run/polkit/agent-helper.socket";
 const SETUID_HELPER: &str = "/usr/lib/polkit-1/polkit-agent-helper-1";
@@ -114,30 +117,90 @@ pub fn parse_line(line: &str) -> Option<HelperLine> {
     }
 }
 
+/// The way to end a session from outside: its socket or its helper process.
+enum Stop {
+    Socket(UnixStream),
+    Child(Arc<Mutex<Child>>),
+}
+
+impl Stop {
+    fn stop(&self) {
+        match self {
+            Stop::Socket(s) => {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+            Stop::Child(c) => {
+                // Child remembers a reaped status, so this never signals a reused pid.
+                let _ = lock(c).kill();
+            }
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Default)]
+struct CancelState {
+    cancelled: bool,
+    stop: Option<Stop>,
+}
+
+/// Stops a check from another thread, whether or not its session has
+/// started yet. Clones share the same check.
+#[derive(Clone, Default)]
+pub struct Canceller(Arc<Mutex<CancelState>>);
+
+impl Canceller {
+    /// End the check: its session (now or once started) is stopped and
+    /// reads `Failure`.
+    pub fn cancel(&self) {
+        let mut g = lock(&self.0);
+        g.cancelled = true;
+        if let Some(s) = g.stop.take() {
+            s.stop();
+        }
+    }
+
+    /// Let this canceller stop `session`; stops it at once if already cancelled.
+    pub fn watch(&self, session: &HelperSession) -> io::Result<()> {
+        let stop = session.stopper()?;
+        let mut g = lock(&self.0);
+        if g.cancelled {
+            stop.stop();
+        } else {
+            g.stop = Some(stop);
+        }
+        Ok(())
+    }
+}
+
 /// A running authentication conversation with the helper.
 pub struct HelperSession {
     reader: BufReader<Box<dyn Read + Send>>,
     writer: Box<dyn Write + Send>,
-    child: Option<Child>,
+    sock: Option<UnixStream>,
+    child: Option<Arc<Mutex<Child>>>,
     done: bool,
 }
 
 impl HelperSession {
     /// Open a session for `user`, presenting polkit's `cookie`.
     pub fn start(user: &str, cookie: &str) -> io::Result<HelperSession> {
-        let forced = std::env::var_os("SAFYRE_POLKIT_HELPER");
-        if forced.is_none() && Path::new(SOCKET).exists() {
+        if Path::new(SOCKET).exists() {
             match UnixStream::connect(SOCKET) {
                 Ok(sock) => {
                     let mut writer = sock.try_clone()?;
                     writer.write_all(format!("{user}\n{cookie}\n").as_bytes())?;
-                    return Ok(Self::new(Box::new(sock), Box::new(writer), None));
+                    let mut s = Self::new(Box::new(sock.try_clone()?), Box::new(writer), None);
+                    s.sock = Some(sock);
+                    return Ok(s);
                 }
                 Err(e) => eprintln!("polkit helper socket unusable ({e}); using setuid helper"),
             }
         }
-        let program = forced.unwrap_or_else(|| SETUID_HELPER.into());
-        Self::spawn(Command::new(program), user, cookie)
+        Self::spawn(Command::new(SETUID_HELPER), user, cookie)
     }
 
     /// Run `cmd` as the setuid helper: user in argv, cookie on stdin.
@@ -157,8 +220,17 @@ impl HelperSession {
         HelperSession {
             reader: BufReader::new(r),
             writer: w,
-            child,
+            sock: None,
+            child: child.map(|c| Arc::new(Mutex::new(c))),
             done: false,
+        }
+    }
+
+    fn stopper(&self) -> io::Result<Stop> {
+        match (&self.sock, &self.child) {
+            (Some(s), _) => Ok(Stop::Socket(s.try_clone()?)),
+            (None, Some(c)) => Ok(Stop::Child(c.clone())),
+            (None, None) => Err(io::Error::other("helper session has nothing to stop")),
         }
     }
 
@@ -199,9 +271,40 @@ impl HelperSession {
 
 impl Drop for HelperSession {
     fn drop(&mut self) {
-        if let Some(mut c) = self.child.take() {
+        if let Some(c) = self.child.take() {
+            let mut c = lock(&c);
             let _ = c.kill();
             let _ = c.wait();
+        }
+    }
+}
+
+/// What PAM still wants after the password, when it wants more than one.
+pub const MORE_THAN_A_PASSWORD: &str = "This needs more than a password";
+
+/// Talk one session through: the first hidden question gets `password`;
+/// anything else asked (a visible question, or a second one such as a
+/// code or a new password) ends the session as a failure with the note
+/// [`MORE_THAN_A_PASSWORD`]. PAM's own messages go to `note`.
+pub fn converse(
+    session: &mut HelperSession,
+    password: &str,
+    mut note: impl FnMut(String),
+) -> io::Result<bool> {
+    let mut answered = false;
+    loop {
+        match session.next()? {
+            HelperLine::Ask { echo: false, .. } if !answered => {
+                answered = true;
+                session.answer(password)?;
+            }
+            HelperLine::Ask { .. } => {
+                note(MORE_THAN_A_PASSWORD.to_string());
+                return Ok(false);
+            }
+            HelperLine::Info(text) | HelperLine::Error(text) => note(text),
+            HelperLine::Success => return Ok(true),
+            HelperLine::Failure => return Ok(false),
         }
     }
 }
@@ -278,6 +381,96 @@ mod tests {
         s.next().unwrap();
         s.answer("nope").unwrap();
         assert_eq!(s.next().unwrap(), HelperLine::Failure);
+    }
+
+    #[test]
+    fn converse_answers_the_one_hidden_question() {
+        let out = tempfile::NamedTempFile::new().unwrap();
+        let mut s = fake_session(out.path(), "ok");
+        let mut notes = vec![];
+        assert!(converse(&mut s, "pä ss word", |n| notes.push(n)).unwrap());
+        assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn converse_passes_pam_messages_on() {
+        let out = tempfile::NamedTempFile::new().unwrap();
+        let mut s = fake_session(out.path(), "locked");
+        let mut notes = vec![];
+        assert!(!converse(&mut s, "pä ss word", |n| notes.push(n)).unwrap());
+        assert_eq!(notes, ["Account locked"]);
+    }
+
+    #[test]
+    fn a_visible_question_never_gets_the_password() {
+        let out = tempfile::NamedTempFile::new().unwrap();
+        let mut s = fake_session(out.path(), "echo-on");
+        let mut notes = vec![];
+        assert!(!converse(&mut s, "pä ss word", |n| notes.push(n)).unwrap());
+        assert_eq!(notes, [MORE_THAN_A_PASSWORD]);
+        drop(s);
+        let rec = std::fs::read_to_string(out.path()).unwrap();
+        assert!(!rec.contains("answer"), "{rec}");
+    }
+
+    #[test]
+    fn a_second_question_never_gets_the_password() {
+        let out = tempfile::NamedTempFile::new().unwrap();
+        let mut s = fake_session(out.path(), "two-asks");
+        let mut notes = vec![];
+        assert!(!converse(&mut s, "pä ss word", |n| notes.push(n)).unwrap());
+        assert_eq!(notes, [MORE_THAN_A_PASSWORD]);
+        drop(s);
+        let rec = std::fs::read_to_string(out.path()).unwrap();
+        assert_eq!(rec.matches("answer=").count(), 1, "{rec}");
+    }
+
+    #[test]
+    fn cancelling_stops_a_hung_helper() {
+        let out = tempfile::NamedTempFile::new().unwrap();
+        let mut s = fake_session(out.path(), "hang");
+        let c = Canceller::default();
+        c.watch(&s).unwrap();
+        let t = std::time::Instant::now();
+        let c2 = c.clone();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            c2.cancel();
+        });
+        assert!(!converse(&mut s, "pä ss word", |_| {}).unwrap());
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        stopper.join().unwrap();
+    }
+
+    #[test]
+    fn a_check_cancelled_before_it_starts_stops_at_once() {
+        let out = tempfile::NamedTempFile::new().unwrap();
+        let c = Canceller::default();
+        c.cancel();
+        let mut s = fake_session(out.path(), "hang");
+        c.watch(&s).unwrap();
+        // The helper may have asked before it was killed; it never finishes.
+        let mut line = s.next().unwrap();
+        if matches!(line, HelperLine::Ask { .. }) {
+            line = s.next().unwrap();
+        }
+        assert_eq!(line, HelperLine::Failure);
+    }
+
+    #[test]
+    fn cancelling_shuts_a_socket_session() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let mut s = HelperSession::new(
+            Box::new(ours.try_clone().unwrap()),
+            Box::new(ours.try_clone().unwrap()),
+            None,
+        );
+        s.sock = Some(ours);
+        let c = Canceller::default();
+        c.watch(&s).unwrap();
+        c.cancel();
+        assert_eq!(s.next().unwrap(), HelperLine::Failure);
+        drop(theirs);
     }
 
     #[test]

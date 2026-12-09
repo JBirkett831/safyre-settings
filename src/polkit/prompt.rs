@@ -13,7 +13,6 @@ pub enum PromptState {
     Typing,
     Checking,
     Wrong,
-    Note(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +35,8 @@ pub struct Prompt {
     pub user: String,
     typed: String,
     pub state: PromptState,
+    /// The last thing PAM said, kept until the person types or submits again.
+    pub note: Option<String>,
     ripple_at: Option<Instant>,
 }
 
@@ -64,18 +65,25 @@ impl Prompt {
             // Room enough that typing never moves the secret around in memory.
             typed: String::with_capacity(256),
             state: PromptState::Typing,
+            note: None,
             ripple_at: None,
         }
     }
 
     pub fn key(&mut self, k: Key) -> Action {
         if self.state == PromptState::Checking {
-            return Action::None;
+            // Only a way out: a check can hang on PAM.
+            return if k == Key::Escape {
+                Action::Cancel
+            } else {
+                Action::None
+            };
         }
         match k {
             Key::Char(c) => {
                 self.typed.push(c);
                 self.state = PromptState::Typing;
+                self.note = None;
                 Action::None
             }
             Key::Backspace => {
@@ -92,13 +100,15 @@ impl Prompt {
                 wipe(&mut self.typed);
                 self.typed.reserve(256);
                 self.state = PromptState::Checking;
+                self.note = None;
                 Action::Submit(password)
             }
             Key::Escape => Action::Cancel,
         }
     }
 
-    /// The password was wrong: ripple, say so, and take typing again.
+    /// The password was wrong: ripple, say so (keeping any note from
+    /// PAM, such as a locked account), and take typing again.
     pub fn wrong(&mut self, now: Instant) {
         self.state = PromptState::Wrong;
         self.ripple_at = Some(now);
@@ -106,7 +116,7 @@ impl Prompt {
 
     /// Something PAM wants the person to read.
     pub fn note(&mut self, text: &str) {
-        self.state = PromptState::Note(text.to_string());
+        self.note = Some(text.to_string());
     }
 
     pub fn scene(&self, w: f32, h: f32, now: Instant) -> Scene {
@@ -164,15 +174,13 @@ impl Prompt {
             }
         }
 
-        let below = fy + FIELD_H / 2.0 + 18.0;
-        match &self.state {
-            PromptState::Wrong => centred(items, cx, below, "Try again", TEXT, DARK),
-            PromptState::Note(t) => {
-                for (i, line) in wrap(t, SMALL, 230.0 * k).iter().take(2).enumerate() {
-                    centred(items, cx, below + i as f32 * 15.0, line, SMALL, DARK);
-                }
+        let mut below = fy + FIELD_H / 2.0 + 18.0;
+        match (&self.state, &self.note) {
+            (PromptState::Wrong, _) => {
+                centred(items, cx, below, "Try again", TEXT, DARK);
+                below += 18.0;
             }
-            PromptState::Typing => centred(
+            (PromptState::Typing, None) => centred(
                 items,
                 cx,
                 below,
@@ -180,7 +188,12 @@ impl Prompt {
                 SMALL,
                 MID,
             ),
-            PromptState::Checking => {}
+            _ => {}
+        }
+        if let Some(t) = &self.note {
+            for (i, line) in wrap(t, SMALL, 230.0 * k).iter().take(2).enumerate() {
+                centred(items, cx, below + i as f32 * 15.0, line, SMALL, DARK);
+            }
         }
 
         // A wrong password: a ring spreads from the field to the edge.
@@ -282,8 +295,42 @@ mod tests {
         p.key(Key::Enter);
         assert_eq!(p.key(Key::Char('b')), Action::None);
         assert_eq!(p.key(Key::Enter), Action::None);
-        assert_eq!(p.key(Key::Escape), Action::None);
         assert_eq!(count_beads(&p.scene(360.0, 360.0, Instant::now())), 0);
+    }
+
+    #[test]
+    fn escape_cancels_a_check_that_hangs() {
+        let mut p = Prompt::new("m", "u");
+        p.key(Key::Char('a'));
+        p.key(Key::Enter);
+        assert_eq!(p.state, PromptState::Checking);
+        assert_eq!(p.key(Key::Escape), Action::Cancel);
+    }
+
+    #[test]
+    fn a_note_during_the_check_survives_the_wrong_password() {
+        let mut p = Prompt::new("m", "u");
+        p.key(Key::Char('x'));
+        p.key(Key::Enter);
+        p.note("Account locked");
+        assert_eq!(
+            p.state,
+            PromptState::Checking,
+            "a note doesn't end the check"
+        );
+        assert!(scene_text(&p.scene(360.0, 360.0, Instant::now())).contains("Account locked"));
+        p.wrong(Instant::now());
+        let t = scene_text(&p.scene(360.0, 360.0, Instant::now()));
+        assert!(
+            t.contains("Try again") && t.contains("Account locked"),
+            "{t}"
+        );
+        // Typing again clears it; submitting again clears it too.
+        p.key(Key::Char('y'));
+        assert_eq!(p.note, None);
+        p.note("Touch the key");
+        p.key(Key::Enter);
+        assert_eq!(p.note, None);
     }
 
     #[test]

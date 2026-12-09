@@ -10,7 +10,7 @@ use std::time::Instant;
 use safyre_settings::{
     polkit::{
         self, Action, Key, Outcome, Prompt, Queue, Request, UiEvent,
-        helper::{HelperLine, HelperSession},
+        helper::{Canceller, HelperSession, converse},
         prompt::wipe,
     },
     render::{Renderer, gpu::Gpu},
@@ -48,14 +48,24 @@ enum Ev {
     },
 }
 
-/// The prompt on screen, its window, and whether a check is running.
+/// The prompt on screen, its window, and the check running for it.
 struct Shown {
     cookie: String,
     user: String,
     prompt: Prompt,
-    busy: bool,
+    check: Option<Canceller>,
     renderer: Renderer,
     gpu: Gpu,
+}
+
+impl Drop for Shown {
+    /// However the prompt goes away, a check still running is stopped, so
+    /// the password copy in it doesn't wait on PAM.
+    fn drop(&mut self) {
+        if let Some(c) = self.check.take() {
+            c.cancel();
+        }
+    }
 }
 
 struct App {
@@ -135,7 +145,7 @@ impl App {
                     prompt: Prompt::new(&req.message, &req.user),
                     cookie: req.cookie,
                     user: req.user,
-                    busy: false,
+                    check: None,
                     renderer,
                     gpu,
                 });
@@ -175,9 +185,7 @@ impl App {
 
     fn key(&mut self, event: &KeyEvent, el: &ActiveEventLoop) {
         let Some(s) = &mut self.shown else { return };
-        if s.busy {
-            return;
-        }
+        // While checking, the prompt takes only Escape (cancel).
         let keys: Vec<Key> = match &event.logical_key {
             keyboard::Key::Named(NamedKey::Enter) => vec![Key::Enter],
             keyboard::Key::Named(NamedKey::Escape) => vec![Key::Escape],
@@ -203,10 +211,11 @@ impl App {
                     s.prompt.wrong(Instant::now());
                 }
                 Action::Submit(password) => {
-                    s.busy = true;
+                    let canceller = Canceller::default();
+                    s.check = Some(canceller.clone());
                     let (user, cookie) = (s.user.clone(), s.cookie.clone());
                     let proxy = self.proxy.clone();
-                    std::thread::spawn(move || check(&user, &cookie, password, &proxy));
+                    std::thread::spawn(move || check(&user, &cookie, password, &canceller, &proxy));
                 }
             }
         }
@@ -228,22 +237,23 @@ impl App {
 }
 
 /// Run one helper conversation with `password`, then wipe it.
-fn check(user: &str, cookie: &str, mut password: String, proxy: &EventLoopProxy<Ev>) {
+/// `canceller` ends it early (the person pressed Escape or the prompt closed).
+fn check(
+    user: &str,
+    cookie: &str,
+    mut password: String,
+    canceller: &Canceller,
+    proxy: &EventLoopProxy<Ev>,
+) {
     let talk = || -> std::io::Result<bool> {
         let mut session = HelperSession::start(user, cookie)?;
-        loop {
-            match session.next()? {
-                HelperLine::Ask { .. } => session.answer(&password)?,
-                HelperLine::Info(text) | HelperLine::Error(text) => {
-                    let _ = proxy.send_event(Ev::Note {
-                        cookie: cookie.to_string(),
-                        text,
-                    });
-                }
-                HelperLine::Success => return Ok(true),
-                HelperLine::Failure => return Ok(false),
-            }
-        }
+        canceller.watch(&session)?;
+        converse(&mut session, &password, |text| {
+            let _ = proxy.send_event(Ev::Note {
+                cookie: cookie.to_string(),
+                text,
+            });
+        })
     };
     let result = talk().map_err(|e| format!("Could not check the password: {e}"));
     wipe(&mut password);
@@ -291,7 +301,7 @@ impl ApplicationHandler<Ev> for App {
                 let Some(s) = self.shown.as_mut().filter(|s| s.cookie == cookie) else {
                     return;
                 };
-                s.busy = false;
+                s.check = None;
                 match result {
                     Ok(true) => {
                         polkit::reply(&cookie, Outcome::Done);
