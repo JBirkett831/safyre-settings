@@ -686,7 +686,10 @@ mod tests {
         assert_eq!(s.seek.as_deref(), Some("Name"));
         s.type_text("x", now);
         assert!(s.search.is_none() && s.page() == Some(0));
-        assert_eq!(events.lock().unwrap().last(), Some(&Event::Edit(1, "x".into())));
+        assert_eq!(
+            events.lock().unwrap().last(),
+            Some(&Event::Edit(1, "x".into()))
+        );
     }
 
     #[test]

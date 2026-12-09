@@ -466,12 +466,8 @@ impl Wifi {
         let enterprise = self.enterprise;
         let saved = self.saved(&ssid).map(|c| c.uuid.clone());
         self.act(format!("Joining “{ssid}”…"), move |sys| {
-            let up = |uuid: &str| {
-                sys.run(
-                    "nmcli",
-                    &["--wait", WAIT, "connection", "up", "uuid", uuid],
-                )
-            };
+            let up =
+                |uuid: &str| sys.run("nmcli", &["--wait", WAIT, "connection", "up", "uuid", uuid]);
             let r = match saved {
                 // Already saved with a wrong password: fix it, then join.
                 Some(uuid) => {
@@ -1053,11 +1049,8 @@ mod tests {
         let add = "nmcli connection add type wifi ifname * con-name Corp ssid Corp \
                    wifi-sec.key-mgmt wpa-eap 802-1x.eap peap 802-1x.phase2-auth mschapv2 \
                    802-1x.identity ana 802-1x.password s3cret";
-        sys.answer(
-            add,
-            "Connection 'Corp' (c0ffee-1) successfully added.\n",
-        )
-        .answer("nmcli --wait 15 connection up uuid c0ffee-1", "");
+        sys.answer(add, "Connection 'Corp' (c0ffee-1) successfully added.\n")
+            .answer("nmcli --wait 15 connection up uuid c0ffee-1", "");
         let cx = Cx::now();
         let mut p = Wifi::default();
         opened(&mut p, &sys, &cx);
