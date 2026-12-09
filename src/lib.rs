@@ -10,6 +10,7 @@ pub mod clock;
 pub mod meniscus;
 pub mod page;
 pub mod pages;
+pub mod polkit;
 pub mod pty;
 pub mod render;
 pub mod scene;
