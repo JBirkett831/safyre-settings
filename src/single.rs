@@ -36,13 +36,19 @@ pub fn line(a: &Ask) -> String {
     }
 }
 
-/// Send `a` to a running Settings. True if it was written.
+/// Send `a` to a running Settings. True if it was written. Gives up after
+/// 1 s (connect and write together), so a stuck first instance can't hang a
+/// second start.
 pub fn forward(path: &Path, a: &Ask) -> bool {
-    let Ok(mut s) = UnixStream::connect(path) else {
-        return false;
-    };
-    let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
-    s.write_all(line(a).as_bytes()).is_ok()
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (path, text) = (path.to_path_buf(), line(a));
+    std::thread::spawn(move || {
+        let sent = UnixStream::connect(path)
+            .and_then(|mut s| s.write_all(text.as_bytes()))
+            .is_ok();
+        let _ = tx.send(sent);
+    });
+    rx.recv_timeout(Duration::from_secs(1)).unwrap_or(false)
 }
 
 /// Answer requests on `path`, one line per connection, on a thread.
