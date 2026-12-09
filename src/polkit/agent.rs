@@ -117,6 +117,8 @@ impl Agent {
     }
 
     fn cancel_authentication(&self, cookie: String) {
+        // Finish the blocked BeginAuthentication first; a later UI reply is a no-op.
+        reply(&cookie, Outcome::Cancelled);
         let _ = self.ui.send(UiEvent::Close { cookie });
     }
 }
@@ -211,6 +213,16 @@ mod tests {
         assert_eq!(pick_user(&ids, 1000), Some(1000));
         assert_eq!(pick_user(&ids, 5), Some(1001));
         assert_eq!(pick_user(&[ident("unix-group", Some(10))], 5), None);
+    }
+
+    #[test]
+    fn cancelling_completes_the_pending_begin() {
+        let (tx, rx) = mpsc::channel();
+        pending().lock().unwrap().insert("cancel-me".into(), tx);
+        let (ui, _ui_rx) = mpsc::channel();
+        Agent { ui }.cancel_authentication("cancel-me".into());
+        assert_eq!(rx.try_recv().unwrap(), Outcome::Cancelled);
+        assert!(!pending().lock().unwrap().contains_key("cancel-me"));
     }
 
     #[test]

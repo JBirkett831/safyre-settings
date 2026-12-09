@@ -34,6 +34,7 @@ impl Queue {
         }
     }
 
+    /// After `CloseShown` the caller must call `finish()` to move on to the next request.
     pub fn cancel(&mut self, cookie: &str) -> CancelEffect {
         if self.shown.as_ref().is_some_and(|r| r.cookie == cookie) {
             return CancelEffect::CloseShown;
