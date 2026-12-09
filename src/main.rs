@@ -3,12 +3,13 @@
 //! `--page` opens a page straight away (e.g. `--page display`); the
 //! `SAFYRE_SETTINGS_PAGE` variable does the same. Handy for screenshots.
 
-use safyre_settings::{app, pages};
+use safyre_settings::{app, pages, single};
 
 const USAGE: &str = "usage: safyre-settings [--page NAME] [--search TEXT] [--scroll PX]";
 
 fn main() {
     let mut start = app::Start::default();
+    let mut asked = None;
     let page_name = |name: &str| {
         pages::find(name).unwrap_or_else(|| {
             eprintln!("safyre-settings: no page called {name}");
@@ -19,6 +20,7 @@ fn main() {
         && !p.is_empty()
     {
         start.page = Some(page_name(&p));
+        asked = Some(p);
     }
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -33,13 +35,30 @@ fn main() {
                 println!("{USAGE}");
                 return;
             }
-            "--page" => start.page = Some(page_name(&value())),
+            "--page" => {
+                let name = value();
+                start.page = Some(page_name(&name));
+                asked = Some(name);
+            }
             "--search" => start.search = Some(value()),
             "--scroll" => start.scroll = value().parse().unwrap_or(0.0),
             _ => {
                 eprintln!("safyre-settings: unknown option {a}\n{USAGE}");
                 std::process::exit(2);
             }
+        }
+    }
+    // One Settings: hand a plain start to the open window, if there is one.
+    if start.search.is_none()
+        && start.scroll == 0.0
+        && let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+    {
+        let ask = match asked {
+            Some(name) => single::Ask::Page(name),
+            None => single::Ask::Show,
+        };
+        if single::forward(&single::socket_path(std::path::Path::new(&dir)), &ask) {
+            return;
         }
     }
     if let Err(e) = app::run(start) {

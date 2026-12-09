@@ -15,6 +15,7 @@ pub mod pty;
 pub mod render;
 pub mod scene;
 pub mod settings;
+pub mod single;
 pub mod state;
 pub mod sys;
 pub mod text;

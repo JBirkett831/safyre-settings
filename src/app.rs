@@ -1,7 +1,10 @@
 //! The window's event loop: input → state, state → scene → screen; jobs
 //! to the worker, its answers back to their pages.
 
-use std::time::{Duration, Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use winit::{
     application::ApplicationHandler,
@@ -10,20 +13,27 @@ use winit::{
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{Key, ModifiersState, NamedKey},
     platform::wayland::WindowAttributesExtWayland,
-    window::{Window, WindowId},
+    window::{UserAttentionType, Window, WindowId},
 };
 
 use crate::{
+    pages,
     render::{Renderer, gpu::Gpu},
     scene::{self, Scene},
+    single::{self, Ask, listen},
     state::{Jobs, State},
     sys::RealSys,
     worker::Worker,
 };
 
-/// The worker has something to report.
+/// What wakes the event loop.
 #[derive(Debug, Clone, Copy)]
-struct Wake;
+enum UserEvent {
+    /// The worker has something to report.
+    Wake,
+    /// A second start asked for this window (and maybe a page).
+    Open(Option<usize>),
+}
 
 /// Frame interval while something glows gold (it breathes).
 const PULSE_FRAME: Duration = Duration::from_millis(50);
@@ -39,10 +49,24 @@ pub struct Start {
 }
 
 pub fn run(start: Start) -> anyhow::Result<()> {
-    let el = EventLoop::<Wake>::with_user_event().build()?;
+    let el = EventLoop::<UserEvent>::with_user_event().build()?;
     let proxy = el.create_proxy();
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        let proxy = el.create_proxy();
+        let path = single::socket_path(Path::new(&dir));
+        let heard = listen(&path, move |ask| {
+            let page = match ask {
+                Ask::Page(name) => pages::find(&name),
+                Ask::Show => None,
+            };
+            let _ = proxy.send_event(UserEvent::Open(page));
+        });
+        if let Err(e) = heard {
+            eprintln!("safyre-settings: not listening for a second start: {e}");
+        }
+    }
     let worker = Worker::start(Box::new(RealSys::from_env()), move || {
-        let _ = proxy.send_event(Wake);
+        let _ = proxy.send_event(UserEvent::Wake);
     });
     let mut app = App {
         state: State::default(),
@@ -175,9 +199,18 @@ impl App {
     }
 }
 
-impl ApplicationHandler<Wake> for App {
-    fn user_event(&mut self, _el: &ActiveEventLoop, _: Wake) {
+impl ApplicationHandler<UserEvent> for App {
+    fn user_event(&mut self, _el: &ActiveEventLoop, ev: UserEvent) {
         let now = Instant::now();
+        if let UserEvent::Open(page) = ev {
+            if let Some(i) = page {
+                let jobs = self.state.open(i, now);
+                self.send(jobs);
+            }
+            if let Some(w) = self.window() {
+                w.request_user_attention(Some(UserAttentionType::Informational));
+            }
+        }
         while let Some((page, reply)) = self.worker.try_recv() {
             let jobs = self.state.reply(page, reply, now);
             self.worker.send(jobs);
