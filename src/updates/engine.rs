@@ -124,9 +124,19 @@ pub fn pending(sys: &dyn Sys, cached: bool) -> Result<(Vec<Pkg>, Vec<Pkg>), Fail
             args.push("--cached");
         }
         args.push(COLUMNS);
-        sys.run("flatpak", &args).map(|t| parse_flatpak(&t))
+        let out = if cached {
+            sys.run("flatpak", &args)
+        } else {
+            // Asks the servers: can be slow, so wait as long as a refresh.
+            stream(sys, "flatpak", &args, REFRESH_TIME, &mut |_| {}).0
+        };
+        out.map(|t| parse_flatpak(&t))
     };
-    let mut apps = list("--system")?;
+    // Flatpak is only recommended: without it there are no apps.
+    let mut apps = match list("--system") {
+        Err(Failure::Missing(_)) => Vec::new(),
+        other => other?,
+    };
     apps.extend(list("--user").unwrap_or_default());
     apps.sort_by_key(|p| p.name.to_lowercase());
     Ok((system, apps))
@@ -145,6 +155,10 @@ pub fn supplies(sys: &dyn Sys) -> Vec<Supply> {
     for p in sys.list(dir).unwrap_or_default() {
         let text = |f: &str| sys.read(&p.join(f)).ok().map(|t| t.trim().to_string());
         let Some(kind) = text("type") else { continue };
+        // A wireless mouse or headset isn't this computer's power.
+        if text("scope").as_deref() == Some("Device") {
+            continue;
+        }
         out.push(Supply {
             kind,
             online: text("online").map(|t| t == "1"),
@@ -297,7 +311,15 @@ pub fn run(sys: &dyn Sys, mode: Mode, now: u64, pid: u32) -> Outcome {
         if !power_ok(&supplies(sys)) {
             return Outcome::Skipped("on battery");
         }
-        if sys.run("nm-online", &["-q", "-t", "120"]).is_err() {
+        // `-t 120` waits up to two minutes; give it a little longer.
+        let online = stream(
+            sys,
+            "nm-online",
+            &["-q", "-t", "120"],
+            Duration::from_secs(130),
+            &mut |_| {},
+        );
+        if online.0.is_err() {
             return Outcome::Skipped("no network");
         }
     }
@@ -649,5 +671,67 @@ Percentage:\t40\nFatal error: Cannot download repomd.xml\n\n";
             })
             .collect();
         assert_eq!(seen, vec![None, Some(10), Some(42)]);
+    }
+
+    #[test]
+    fn no_flatpak_means_no_apps() {
+        let sys = FakeSys::new();
+        sys.file("/etc/os-release", "ID=fedora\nVERSION_ID=45\n");
+        sys.answer("uname -m", "x86_64\n");
+        sys.answer("nm-online -q -t 120", "");
+        sys.answer("pkcon -p -n refresh", "");
+        sys.answer(
+            "pkcon -p -c -1 get-updates",
+            "Results:\nNormal  bash-5.3-2.fc45.x86_64 (updates)\n",
+        );
+        sys.answer("pkcon -p -n -y --only-download update", "");
+        sys.answer(
+            &format!("{BUS} get-property {PK} UpdatePrepared"),
+            "{\"type\":\"b\",\"data\":true}\n",
+        );
+        assert!(matches!(
+            run(&sys, Mode::Daily, 1000, 77),
+            Outcome::Done { notice: Some(_) }
+        ));
+        let s = load(&sys);
+        assert!(s.apps.is_empty() && s.system.len() == 1 && s.system_ready);
+        assert!(!sys.ran().iter().any(|r| r.starts_with("flatpak update")));
+    }
+
+    #[test]
+    fn wireless_device_batteries_are_not_this_computers_power() {
+        let sys = FakeSys::new();
+        sys.file("/sys/class/power_supply/hid-mouse/type", "Battery\n");
+        sys.file("/sys/class/power_supply/hid-mouse/scope", "Device\n");
+        sys.file("/sys/class/power_supply/hid-mouse/capacity", "5\n");
+        assert!(supplies(&sys).is_empty());
+        // A desktop with only a low mouse is fine; a laptop's own battery counts.
+        assert!(power_ok(&supplies(&sys)));
+        sys.file("/sys/class/power_supply/BAT0/type", "Battery\n");
+        sys.file("/sys/class/power_supply/BAT0/scope", "System\n");
+        sys.file("/sys/class/power_supply/BAT0/capacity", "10\n");
+        assert_eq!(supplies(&sys).len(), 1);
+        assert!(!power_ok(&supplies(&sys)));
+    }
+
+    #[test]
+    fn a_different_set_gets_one_new_notice() {
+        let sys = fake();
+        assert!(matches!(
+            run(&sys, Mode::Daily, 1000, 77),
+            Outcome::Done { notice: Some(_) }
+        ));
+        sys.answer(
+            "pkcon -p -c -1 get-updates",
+            "Results:\nNormal  bash-5.3-2.fc45.aarch64 (updates)\n",
+        );
+        let Outcome::Done { notice: Some(body) } = run(&sys, Mode::Daily, 2000, 77) else {
+            panic!("no notice for the new set")
+        };
+        assert_eq!(body, "1 system update and 1 app update");
+        assert!(matches!(
+            run(&sys, Mode::Daily, 3000, 77),
+            Outcome::Done { notice: None }
+        ));
     }
 }

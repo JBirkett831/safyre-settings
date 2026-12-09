@@ -160,7 +160,8 @@ impl Page for Updates {
             v.push(note("Reading the update status…"));
             return v;
         };
-        if let Some(e) = st.error.as_ref().or(self.error.as_ref()) {
+        let failed = st.error.as_ref().or(self.error.as_ref());
+        if let Some(e) = failed {
             v.push(error(e));
         }
         let when = st
@@ -170,7 +171,7 @@ impl Page for Updates {
         let waiting = !st.system.is_empty() || !st.apps.is_empty();
         if let Some(b) = self.busy {
             v.push(info_line(busy_words(b)));
-        } else if !waiting {
+        } else if !waiting && failed.is_none() {
             v.push(info_line("Everything is up to date."));
         }
         list(&mut v, "System", &st.system);
@@ -444,6 +445,28 @@ mod tests {
         let v = p.view(&cx);
         assert!(has(&v, "Everything is up to date."), "{v:#?}");
         assert_eq!(labels(&v), ["Check now"]);
+    }
+
+    #[test]
+    fn an_error_is_not_shown_beside_everything_is_up_to_date() {
+        let sys = world(
+            "Results:\nThere are no updates available at this time.\n",
+            "",
+            false,
+        );
+        save(
+            &sys,
+            &Status {
+                checked_at: Some(now()),
+                error: Some("Couldn't look for updates: no network.".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (p, cx) = opened_page(&sys);
+        let v = p.view(&cx);
+        assert!(has(&v, "Couldn't look for updates: no network."), "{v:#?}");
+        assert!(!has(&v, "Everything is up to date."), "{v:#?}");
     }
 
     #[test]

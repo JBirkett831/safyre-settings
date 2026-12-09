@@ -10,6 +10,7 @@ const USAGE: &str = "usage: safyre-settings [--page NAME] [--search TEXT] [--scr
 fn main() {
     let mut start = app::Start::default();
     let mut asked = None;
+    let mut from_env = false;
     let page_name = |name: &str| {
         pages::find(name).unwrap_or_else(|| {
             eprintln!("safyre-settings: no page called {name}");
@@ -21,6 +22,7 @@ fn main() {
     {
         start.page = Some(page_name(&p));
         asked = Some(p);
+        from_env = true;
     }
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -39,6 +41,7 @@ fn main() {
                 let name = value();
                 start.page = Some(page_name(&name));
                 asked = Some(name);
+                from_env = false;
             }
             "--search" => start.search = Some(value()),
             "--scroll" => start.scroll = value().parse().unwrap_or(0.0),
@@ -49,7 +52,9 @@ fn main() {
         }
     }
     // One Settings: hand a plain start to the open window, if there is one.
-    if start.search.is_none()
+    // (`SAFYRE_SETTINGS_PAGE` is the screenshot path: start locally.)
+    if !from_env
+        && start.search.is_none()
         && start.scroll == 0.0
         && let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
     {
