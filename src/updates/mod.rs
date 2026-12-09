@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::sys::Sys;
 
+pub mod engine;
+
 /// One thing that can be updated: its name and the version it would get.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pkg {

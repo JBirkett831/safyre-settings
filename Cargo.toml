@@ -35,3 +35,7 @@ path = "src/main.rs"
 [[bin]]
 name = "safyre-polkit-agent"
 path = "src/bin/safyre-polkit-agent.rs"
+
+[[bin]]
+name = "safyre-updates"
+path = "src/bin/safyre-updates.rs"

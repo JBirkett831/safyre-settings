@@ -1,0 +1,511 @@
+//! The update engine behind `safyre-updates`: looks for updates, downloads
+//! them, updates apps, and keeps the shared status file honest. System
+//! packages only ever go through PackageKit's offline update (applied at
+//! the next restart); apps update live. Everything goes through `Sys`.
+
+use std::time::Duration;
+
+use super::{
+    Busy, Pkg, Status, Supply, count_text, load, parse_flatpak, parse_percent, parse_pkcon,
+    power_ok, save,
+};
+use crate::pages::bus;
+use crate::sys::{Failure, Sys};
+
+const PK: &str = "org.freedesktop.PackageKit";
+const PK_PATH: &str = "/org/freedesktop/PackageKit";
+const PK_OFFLINE: &str = "org.freedesktop.PackageKit.Offline";
+const COLUMNS: &str = "--columns=name,application,version,branch";
+const COPR: &str = "https://download.copr.fedorainfracloud.org/results";
+const REFRESH_TIME: Duration = Duration::from_secs(30 * 60);
+const WORK_TIME: Duration = Duration::from_secs(6 * 3600);
+
+/// How the engine was started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// The timer: quiet, polite about power and network, may send a notice.
+    Daily,
+    /// "Check now": look and download.
+    Check,
+    /// "Update now": update the apps and get the system ready.
+    Apply,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Option<Mode> {
+        match s {
+            "daily" => Some(Mode::Daily),
+            "check" => Some(Mode::Check),
+            "apply" => Some(Mode::Apply),
+            _ => None,
+        }
+    }
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Not the time (low battery, no network); nothing was touched.
+    Skipped(&'static str),
+    /// Finished; the notice to show, if there is something new to say.
+    Done { notice: Option<String> },
+    /// One plain sentence, also saved in the status for the page.
+    Failed(String),
+}
+
+/// `pkcon` exits 5 when nothing is pending, so a "failure" that printed
+/// `Results:` is not one. `lines` is everything it printed.
+pub fn pkcon_result(out: Result<String, Failure>, lines: &str) -> Result<String, Failure> {
+    match out {
+        Err(_) if lines.contains("Results:") => Ok(lines.to_string()),
+        other => other,
+    }
+}
+
+/// Run a command whose lines we watch; its output on success, and
+/// everything it printed either way.
+fn stream(
+    sys: &dyn Sys,
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    on_line: &mut dyn FnMut(&str),
+) -> (Result<String, Failure>, String) {
+    let mut lines = String::new();
+    let out = sys.run_lines(program, args, timeout, &mut |l| {
+        lines.push_str(l);
+        lines.push('\n');
+        on_line(l);
+    });
+    (out, lines)
+}
+
+/// What is waiting: (system packages, apps). `cached` reads what is already
+/// known instead of asking the servers.
+pub fn pending(sys: &dyn Sys, cached: bool) -> Result<(Vec<Pkg>, Vec<Pkg>), Failure> {
+    let (out, lines) = stream(
+        sys,
+        "pkcon",
+        &["-p", "-c", "-1", "get-updates"],
+        REFRESH_TIME,
+        &mut |_| {},
+    );
+    let system = parse_pkcon(&pkcon_result(out, &lines)?);
+    let list = |installation: &str| {
+        let mut args = vec!["remote-ls", installation, "--updates"];
+        if cached {
+            args.push("--cached");
+        }
+        args.push(COLUMNS);
+        sys.run("flatpak", &args).map(|t| parse_flatpak(&t))
+    };
+    let mut apps = list("--system")?;
+    apps.extend(list("--user").unwrap_or_default());
+    apps.sort_by_key(|p| p.name.to_lowercase());
+    Ok((system, apps))
+}
+
+/// PackageKit holds a downloaded system update for the next restart.
+pub fn system_prepared(sys: &dyn Sys) -> bool {
+    bus::props(sys, PK, PK_PATH, PK_OFFLINE, &["UpdatePrepared"])
+        .is_ok_and(|v| v.first().and_then(|b| b.as_bool()) == Some(true))
+}
+
+/// Every power supply the kernel lists (none on some desktops).
+pub fn supplies(sys: &dyn Sys) -> Vec<Supply> {
+    let dir = std::path::Path::new("/sys/class/power_supply");
+    let mut out = Vec::new();
+    for p in sys.list(dir).unwrap_or_default() {
+        let text = |f: &str| sys.read(&p.join(f)).ok().map(|t| t.trim().to_string());
+        let Some(kind) = text("type") else { continue };
+        out.push(Supply {
+            kind,
+            online: text("online").map(|t| t == "1"),
+            capacity: text("capacity").and_then(|t| t.parse().ok()),
+        });
+    }
+    out
+}
+
+/// `key` in os-release text, without quotes.
+fn os_release(text: &str, key: &str) -> Option<String> {
+    text.lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+        .map(|v| v.trim().trim_matches('"').to_string())
+}
+
+/// The next Fedora release, if Safyre has built for it (and on the Mac,
+/// Asahi has its release package). PackageKit's dnf5 backend can't say, so
+/// we look: the owner decides when it shows by adding the COPR chroot.
+/// Any trouble just means `None`.
+pub fn release_after(sys: &dyn Sys) -> Option<u32> {
+    let text = sys.read("/etc/os-release".as_ref()).ok()?;
+    let n = os_release(&text, "VERSION_ID")?.parse::<u32>().ok()? + 1;
+    let arch = sys.run("uname", &["-m"]).ok()?;
+    let arch = arch.trim();
+    let mut repos = vec!["safyre/safyre"];
+    if os_release(&text, "ID").as_deref() == Some("fedora-asahi-remix") {
+        repos.push("@asahi/fedora-remix-branding");
+    }
+    repos
+        .iter()
+        .all(|r| {
+            let url = format!("{COPR}/{r}/fedora-{n}-{arch}/repodata/repomd.xml");
+            sys.run("curl", &["-fsSI", "--max-time", "15", &url])
+                .is_ok()
+        })
+        .then_some(n)
+}
+
+/// Is `pid` still running?
+pub fn alive(sys: &dyn Sys, pid: u32) -> bool {
+    sys.is_dir(format!("/proc/{pid}").as_ref())
+}
+
+/// Ask PackageKit to apply the prepared update at boot, then restart.
+pub fn restart(sys: &dyn Sys) -> Result<(), Failure> {
+    bus::call(sys, PK, PK_PATH, PK_OFFLINE, "Trigger", "s", &["reboot"])?;
+    sys.run("systemctl", &["reboot"]).map(|_| ())
+}
+
+/// Note what is running, for the page.
+fn set_busy(sys: &dyn Sys, st: &mut Status, busy: Busy, pid: u32) {
+    st.busy = Some((busy, pid));
+    let _ = save(sys, st);
+}
+
+/// Run a long step, showing its progress as `busy(percent)`.
+fn with_progress(
+    sys: &dyn Sys,
+    st: &mut Status,
+    pid: u32,
+    busy: fn(Option<u8>) -> Busy,
+    program: &str,
+    args: &[&str],
+) -> Result<(), Failure> {
+    set_busy(sys, st, busy(None), pid);
+    let mut last = None;
+    let (out, _) = stream(sys, program, args, WORK_TIME, &mut |l| {
+        if let Some(p) = parse_percent(l)
+            && last != Some(p)
+        {
+            last = Some(p);
+            set_busy(sys, st, busy(Some(p)), pid);
+        }
+    });
+    out.map(|_| ())
+}
+
+/// The steps of a run; the first failure ends it.
+fn work(sys: &dyn Sys, mode: Mode, pid: u32, st: &mut Status) -> Result<(), Failure> {
+    // Daily runs say `-n` (no questions) to pkcon.
+    let quiet: &[&str] = if mode == Mode::Daily { &["-n"] } else { &[] };
+    fn pk<'a>(quiet: &[&'a str], tail: &[&'a str]) -> Vec<&'a str> {
+        let mut v = vec!["-p"];
+        v.extend_from_slice(quiet);
+        v.extend_from_slice(tail);
+        v
+    }
+    let pkcon = |tail: &[&'static str]| pk(quiet, tail);
+
+    set_busy(sys, st, Busy::Checking, pid);
+    stream(
+        sys,
+        "pkcon",
+        &pkcon(&["refresh"]),
+        REFRESH_TIME,
+        &mut |_| {},
+    )
+    .0?;
+    let (system, apps) = pending(sys, true)?;
+    st.release = release_after(sys);
+
+    if !system.is_empty() {
+        let args = pkcon(&["-y", "--only-download", "update"]);
+        with_progress(
+            sys,
+            st,
+            pid,
+            |percent| Busy::Downloading { percent },
+            "pkcon",
+            &args,
+        )?;
+    }
+    if !apps.is_empty() {
+        if mode == Mode::Apply {
+            let args = ["update", "-y", "--noninteractive"];
+            with_progress(
+                sys,
+                st,
+                pid,
+                |percent| Busy::UpdatingApps { percent },
+                "flatpak",
+                &args,
+            )?;
+        } else {
+            let args = ["update", "-y", "--noninteractive", "--no-deploy"];
+            with_progress(
+                sys,
+                st,
+                pid,
+                |percent| Busy::Downloading { percent },
+                "flatpak",
+                &args,
+            )?;
+        }
+    }
+
+    let (system, apps) = pending(sys, true)?;
+    st.system_ready = !system.is_empty() && system_prepared(sys);
+    st.apps_ready = mode != Mode::Apply && !apps.is_empty();
+    (st.system, st.apps) = (system, apps);
+    Ok(())
+}
+
+/// Do one run. `now` is unix seconds; `pid` is ours, so the page can tell a
+/// dead run from a live one.
+pub fn run(sys: &dyn Sys, mode: Mode, now: u64, pid: u32) -> Outcome {
+    if mode == Mode::Daily {
+        if !power_ok(&supplies(sys)) {
+            return Outcome::Skipped("on battery");
+        }
+        if sys.run("nm-online", &["-q", "-t", "120"]).is_err() {
+            return Outcome::Skipped("no network");
+        }
+    }
+    let mut st = load(sys);
+    let result = work(sys, mode, pid, &mut st);
+    st.busy = None;
+    if let Err(e) = result {
+        let what = if mode == Mode::Apply {
+            "update"
+        } else {
+            "look for updates"
+        };
+        let why = format!("Couldn't {what}: {}", e.sentence());
+        st.error = Some(why.clone());
+        let _ = save(sys, &st);
+        return Outcome::Failed(why);
+    }
+    st.checked_at = Some(now);
+    st.error = None;
+    let fingerprint = st.fingerprint();
+    let notice = (mode == Mode::Daily && st.ready() && st.notified.as_ref() != Some(&fingerprint))
+        .then(|| count_text(st.system.len(), st.apps.len()));
+    if notice.is_some() {
+        st.notified = Some(fingerprint);
+    }
+    match save(sys, &st) {
+        Ok(()) => Outcome::Done { notice },
+        Err(e) => Outcome::Failed(format!("Couldn't save what was found: {e}.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sys::{Failure, FakeSys};
+    use crate::updates::load;
+
+    const BUS: &str = "busctl --json=short";
+    const PK: &str =
+        "org.freedesktop.PackageKit /org/freedesktop/PackageKit org.freedesktop.PackageKit.Offline";
+    const REPO: &str = "https://download.copr.fedorainfracloud.org/results";
+
+    /// 2 system updates and 1 app update, on battery at 81 %, Asahi 45.
+    fn fake() -> FakeSys {
+        let sys = FakeSys::new();
+        sys.file("/sys/class/power_supply/macsmc-battery/type", "Battery\n");
+        sys.file("/sys/class/power_supply/macsmc-battery/capacity", "81\n");
+        sys.file("/sys/class/power_supply/macsmc-ac/type", "Mains\n");
+        sys.file("/sys/class/power_supply/macsmc-ac/online", "0\n");
+        sys.file("/proc/77/stat", "x");
+        sys.file("/etc/os-release", "ID=fedora-asahi-remix\nVERSION_ID=45\n");
+        sys.answer("uname -m", "aarch64\n");
+        sys.answer("nm-online -q -t 120", "");
+        sys.answer("pkcon -p -n refresh", "Percentage:\t50\n");
+        sys.answer("pkcon -p refresh", "");
+        sys.answer(
+            "pkcon -p -c -1 get-updates",
+            "Results:\nSecurity  firefox-146.0-1.fc45.aarch64 (updates)\nNormal  bash-5.3-2.fc45.aarch64 (updates)\n",
+        );
+        sys.answer("pkcon -p -n -y --only-download update", "Percentage:\t10\n");
+        sys.answer("pkcon -p -y --only-download update", "");
+        let ls = "flatpak remote-ls --system --updates --cached --columns=name,application,version,branch";
+        sys.answer(ls, "Vesktop\tdev.vencord.Vesktop\t1.5.8\tstable\n");
+        sys.answer(
+            "flatpak remote-ls --user --updates --cached --columns=name,application,version,branch",
+            "",
+        );
+        sys.answer("flatpak update -y --noninteractive --no-deploy", "");
+        sys.answer("flatpak update -y --noninteractive", "");
+        sys.answer(
+            &format!("{BUS} get-property {PK} UpdatePrepared"),
+            "{\"type\":\"b\",\"data\":true}\n",
+        );
+        sys.answer(
+            &format!("{BUS} --timeout=120 -- call {PK} Trigger s reboot"),
+            "",
+        );
+        sys.answer("systemctl reboot", "");
+        sys.answer(&format!("curl -fsSI --max-time 15 {REPO}/safyre/safyre/fedora-46-aarch64/repodata/repomd.xml"), "");
+        sys.answer(&format!("curl -fsSI --max-time 15 {REPO}/@asahi/fedora-remix-branding/fedora-46-aarch64/repodata/repomd.xml"), "");
+        sys
+    }
+
+    #[test]
+    fn nothing_pending_is_not_a_failure() {
+        let lines = "Results:\nThere are no updates available at this time.\n";
+        let e = Failure::Failed {
+            program: "pkcon".into(),
+            said: "Transaction:".into(),
+        };
+        assert!(pkcon_result(Err(e.clone()), lines).is_ok());
+        assert!(pkcon_result(Err(e), "Transaction:\tGetting updates\n").is_err());
+    }
+
+    #[test]
+    fn daily_refreshes_downloads_and_asks_for_one_notice() {
+        let sys = fake();
+        let Outcome::Done { notice: Some(body) } = run(&sys, Mode::Daily, 1000, 77) else {
+            panic!()
+        };
+        assert_eq!(body, "2 system updates and 1 app update");
+        let ran = sys.ran();
+        for c in [
+            "nm-online -q -t 120",
+            "pkcon -p -n refresh",
+            "pkcon -p -c -1 get-updates",
+            "pkcon -p -n -y --only-download update",
+            "flatpak update -y --noninteractive --no-deploy",
+        ] {
+            assert!(ran.iter().any(|r| r == c), "{c} not run: {ran:?}");
+        }
+        let s = load(&sys);
+        assert_eq!(
+            (
+                s.checked_at,
+                s.system.len(),
+                s.apps.len(),
+                s.system_ready,
+                s.apps_ready
+            ),
+            (Some(1000), 2, 1, true, true)
+        );
+        assert_eq!(s.busy, None);
+        assert_eq!(s.release, Some(46));
+        assert_eq!(s.notified.as_deref(), Some(s.fingerprint().as_str()));
+        // Same updates tomorrow: no second notice.
+        assert!(matches!(
+            run(&sys, Mode::Daily, 1000 + 86400, 78),
+            Outcome::Done { notice: None }
+        ));
+    }
+
+    #[test]
+    fn daily_skips_on_low_battery_and_without_network_check_does_not() {
+        let sys = fake();
+        sys.file("/sys/class/power_supply/macsmc-battery/capacity", "25\n");
+        assert!(matches!(
+            run(&sys, Mode::Daily, 1000, 77),
+            Outcome::Skipped(_)
+        ));
+        assert!(!sys.ran().iter().any(|r| r.starts_with("pkcon")));
+        assert!(matches!(
+            run(&sys, Mode::Check, 1000, 77),
+            Outcome::Done { notice: None }
+        ));
+        let sys = fake();
+        sys.refuse("nm-online -q -t 120", "");
+        assert!(matches!(
+            run(&sys, Mode::Daily, 1000, 77),
+            Outcome::Skipped(_)
+        ));
+        assert_eq!(load(&sys).error, None, "offline is not an error");
+    }
+
+    #[test]
+    fn a_failed_refresh_is_one_sentence_and_no_notice() {
+        let sys = fake();
+        sys.refuse("pkcon -p -n refresh", "Cannot download repomd.xml");
+        let Outcome::Failed(why) = run(&sys, Mode::Daily, 1000, 77) else {
+            panic!()
+        };
+        assert_eq!(
+            why,
+            "Couldn't look for updates: pkcon didn't work: Cannot download repomd.xml."
+        );
+        let s = load(&sys);
+        assert_eq!(s.error.as_deref(), Some(why.as_str()));
+        assert_eq!(s.busy, None);
+    }
+
+    #[test]
+    fn apply_updates_apps_live_and_prepares_the_system() {
+        let sys = fake();
+        run(&sys, Mode::Apply, 1000, 77);
+        let ran = sys.ran();
+        assert!(ran.contains(&"flatpak update -y --noninteractive".to_string()));
+        assert!(ran.contains(&"pkcon -p -y --only-download update".to_string()));
+        assert!(
+            !ran.iter()
+                .any(|r| r.contains("Trigger") || r.contains("reboot")),
+            "apply never restarts"
+        );
+    }
+
+    #[test]
+    fn a_failed_apply_clears_busy_and_says_so() {
+        let sys = fake();
+        sys.refuse("flatpak update -y --noninteractive", "no space left");
+        let Outcome::Failed(why) = run(&sys, Mode::Apply, 1000, 77) else {
+            panic!()
+        };
+        assert_eq!(why, "Couldn't update: flatpak didn't work: no space left.");
+        assert_eq!(load(&sys).busy, None);
+    }
+
+    #[test]
+    fn updates_done_by_hand_leave_nothing_ready() {
+        let sys = fake();
+        sys.answer(
+            "pkcon -p -c -1 get-updates",
+            "Results:\nThere are no updates available at this time.\n",
+        );
+        sys.answer("flatpak remote-ls --system --updates --cached --columns=name,application,version,branch", "");
+        run(&sys, Mode::Check, 1000, 77);
+        let s = load(&sys);
+        assert!(s.system.is_empty() && !s.system_ready && !s.ready());
+    }
+
+    #[test]
+    fn a_new_release_needs_both_repos() {
+        let sys = fake();
+        assert_eq!(release_after(&sys), Some(46));
+        sys.refuse(&format!("curl -fsSI --max-time 15 {REPO}/@asahi/fedora-remix-branding/fedora-46-aarch64/repodata/repomd.xml"), "404");
+        assert_eq!(release_after(&sys), None);
+    }
+
+    #[test]
+    fn restart_triggers_then_reboots() {
+        let sys = fake();
+        restart(&sys).unwrap();
+        let ran = sys.ran();
+        let t = ran
+            .iter()
+            .position(|r| r.ends_with("org.freedesktop.PackageKit.Offline Trigger s reboot"))
+            .unwrap();
+        let r = ran.iter().position(|r| r == "systemctl reboot").unwrap();
+        assert!(t < r);
+    }
+
+    #[test]
+    fn small_readers() {
+        assert_eq!(Mode::parse("apply"), Some(Mode::Apply));
+        assert_eq!(Mode::parse("x"), None);
+        let sys = fake();
+        assert!(alive(&sys, 77) && !alive(&sys, 78));
+        assert!(system_prepared(&sys));
+        assert_eq!(supplies(&sys).len(), 2);
+    }
+}
