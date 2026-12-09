@@ -441,6 +441,24 @@ impl Sys for FakeSys {
             .unwrap_or_else(|| Err(Failure::Missing(program.to_string())))
     }
 
+    /// Like the default, but a refused command also hands over what it said
+    /// as lines, as a real one prints its error before it exits.
+    fn run_lines(
+        &self,
+        program: &str,
+        args: &[&str],
+        _timeout: Duration,
+        line: &mut dyn FnMut(&str),
+    ) -> Result<String, Failure> {
+        let out = self.run(program, args);
+        match &out {
+            Ok(text) => text.lines().for_each(&mut *line),
+            Err(Failure::Failed { said, .. }) => said.lines().for_each(&mut *line),
+            Err(Failure::Missing(_)) => {}
+        }
+        out
+    }
+
     fn converse(&self, program: &str, args: &[&str], answers: &[&str]) -> Result<String, Failure> {
         let typed = answers.iter().map(|a| a.to_string()).collect();
         self.typed.lock().unwrap().push(typed);

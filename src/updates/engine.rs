@@ -62,8 +62,28 @@ pub fn pkcon_result(out: Result<String, Failure>, lines: &str) -> Result<String,
     }
 }
 
+/// What a failed command was complaining about, out of everything it
+/// printed: the last `Fatal error:`/`Error:`/`error:` line (prefix cut), else
+/// the last line with anything in it. (`pkcon -p` and `flatpak` print
+/// progress before the error, so the first line is no use.)
+fn complaint(lines: &str) -> Option<String> {
+    let trimmed = || lines.lines().map(str::trim).filter(|l| !l.is_empty());
+    let said = trimmed()
+        .filter_map(|l| {
+            ["Fatal error:", "Error:", "error:"]
+                .iter()
+                .find_map(|p| l.strip_prefix(p))
+        })
+        .next_back()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .or_else(|| trimmed().next_back())?;
+    Some(said.chars().take(160).collect())
+}
+
 /// Run a command whose lines we watch; its output on success, and
-/// everything it printed either way.
+/// everything it printed either way. A failure says what the command
+/// complained about (see [`complaint`]).
 fn stream(
     sys: &dyn Sys,
     program: &str,
@@ -77,6 +97,13 @@ fn stream(
         lines.push('\n');
         on_line(l);
     });
+    let out = match out {
+        Err(Failure::Failed { program, said }) => Err(Failure::Failed {
+            said: complaint(&lines).unwrap_or(said),
+            program,
+        }),
+        other => other,
+    };
     (out, lines)
 }
 
@@ -217,7 +244,8 @@ fn work(sys: &dyn Sys, mode: Mode, pid: u32, st: &mut Status) -> Result<(), Fail
         &mut |_| {},
     )
     .0?;
-    let (system, apps) = pending(sys, true)?;
+    // Asks the servers, so Flatpak's list is fresh; the re-list below doesn't.
+    let (system, apps) = pending(sys, false)?;
     st.release = release_after(sys);
 
     if !system.is_empty() {
@@ -306,7 +334,9 @@ mod tests {
     use super::*;
     use crate::sys::{Failure, FakeSys};
     use crate::updates::load;
+    use std::path::Path;
 
+    const COLS: &str = "--columns=name,application,version,branch";
     const BUS: &str = "busctl --json=short";
     const PK: &str =
         "org.freedesktop.PackageKit /org/freedesktop/PackageKit org.freedesktop.PackageKit.Offline";
@@ -331,12 +361,11 @@ mod tests {
         );
         sys.answer("pkcon -p -n -y --only-download update", "Percentage:\t10\n");
         sys.answer("pkcon -p -y --only-download update", "");
-        let ls = "flatpak remote-ls --system --updates --cached --columns=name,application,version,branch";
-        sys.answer(ls, "Vesktop\tdev.vencord.Vesktop\t1.5.8\tstable\n");
-        sys.answer(
-            "flatpak remote-ls --user --updates --cached --columns=name,application,version,branch",
-            "",
-        );
+        for cached in ["", "--cached "] {
+            let ls = format!("flatpak remote-ls --system --updates {cached}{COLS}");
+            sys.answer(&ls, "Vesktop\tdev.vencord.Vesktop\t1.5.8\tstable\n");
+            sys.answer(&ls.replace("--system", "--user"), "");
+        }
         sys.answer("flatpak update -y --noninteractive --no-deploy", "");
         sys.answer("flatpak update -y --noninteractive", "");
         sys.answer(
@@ -472,7 +501,12 @@ mod tests {
             "pkcon -p -c -1 get-updates",
             "Results:\nThere are no updates available at this time.\n",
         );
-        sys.answer("flatpak remote-ls --system --updates --cached --columns=name,application,version,branch", "");
+        for c in ["", "--cached "] {
+            sys.answer(
+                &format!("flatpak remote-ls --system --updates {c}{COLS}"),
+                "",
+            );
+        }
         run(&sys, Mode::Check, 1000, 77);
         let s = load(&sys);
         assert!(s.system.is_empty() && !s.system_ready && !s.ready());
@@ -507,5 +541,113 @@ mod tests {
         assert!(alive(&sys, 77) && !alive(&sys, 78));
         assert!(system_prepared(&sys));
         assert_eq!(supplies(&sys).len(), 2);
+    }
+
+    #[test]
+    fn a_failure_says_the_error_not_the_progress() {
+        let lines = "Transaction:\tRefreshing cache\nStatus: \tWaiting\nPercentage:\t0\n\
+Percentage:\t40\nFatal error: Cannot download repomd.xml\n\n";
+        assert_eq!(
+            complaint(lines).as_deref(),
+            Some("Cannot download repomd.xml")
+        );
+        assert_eq!(
+            complaint("Looking for updates…\nsomething broke\n").as_deref(),
+            Some("something broke")
+        );
+        assert_eq!(complaint("\n \n"), None);
+    }
+
+    #[test]
+    fn pkcon_exiting_5_with_results_is_not_a_failure() {
+        let sys = fake();
+        sys.refuse(
+            "pkcon -p -c -1 get-updates",
+            "Results:\nThere are no updates available at this time.",
+        );
+        for c in ["", "--cached "] {
+            sys.answer(
+                &format!("flatpak remote-ls --system --updates {c}{COLS}"),
+                "",
+            );
+        }
+        assert_eq!(pending(&sys, true).unwrap().0, vec![]);
+        assert!(matches!(
+            run(&sys, Mode::Check, 1000, 77),
+            Outcome::Done { .. }
+        ));
+    }
+
+    /// A computer that remembers each status file written.
+    struct Watch {
+        inner: FakeSys,
+        writes: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Sys for Watch {
+        fn run(&self, p: &str, a: &[&str]) -> Result<String, Failure> {
+            self.inner.run(p, a)
+        }
+        fn read(&self, p: &Path) -> std::io::Result<String> {
+            self.inner.read(p)
+        }
+        fn write_atomic(&self, p: &Path, t: &str) -> std::io::Result<()> {
+            self.writes.lock().unwrap().push(t.to_string());
+            self.inner.write_atomic(p, t)
+        }
+        fn list(&self, d: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+            self.inner.list(d)
+        }
+        fn is_dir(&self, p: &Path) -> bool {
+            self.inner.is_dir(p)
+        }
+        fn config_dir(&self) -> std::path::PathBuf {
+            self.inner.config_dir()
+        }
+        fn runtime_dir(&self) -> Option<std::path::PathBuf> {
+            self.inner.runtime_dir()
+        }
+        fn home(&self) -> std::path::PathBuf {
+            self.inner.home()
+        }
+        fn converse(&self, p: &str, a: &[&str], x: &[&str]) -> Result<String, Failure> {
+            self.inner.converse(p, a, x)
+        }
+        fn remove_file(&self, p: &Path) -> std::io::Result<()> {
+            self.inner.remove_file(p)
+        }
+    }
+
+    #[test]
+    fn progress_is_saved_only_when_it_changes() {
+        let sys = Watch {
+            inner: fake(),
+            writes: Default::default(),
+        };
+        sys.inner.answer(
+            "pkcon -p -y --only-download update",
+            "Percentage:\t10\nPercentage:\t10\nPercentage:\t42\n",
+        );
+        let mut st = Status::default();
+        with_progress(
+            &sys,
+            &mut st,
+            77,
+            |percent| Busy::Downloading { percent },
+            "pkcon",
+            &["-p", "-y", "--only-download", "update"],
+        )
+        .unwrap();
+        let seen: Vec<Option<u8>> = sys
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|t| match serde_json::from_str::<Status>(t).unwrap().busy {
+                Some((Busy::Downloading { percent }, _)) => Some(percent),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(seen, vec![None, Some(10), Some(42)]);
     }
 }

@@ -17,7 +17,8 @@ const USAGE: &str = "usage: safyre-updates daily|check|apply";
 
 /// Show the notice and wait for a click; a click opens the Updates page.
 /// It goes through systemd-run because this service's processes are
-/// killed when it ends.
+/// killed when it ends; we wait for systemd-run (it returns once the unit is
+/// queued, not when Settings closes) so it isn't killed before that.
 fn notify(sys: &dyn Sys, body: &str) {
     let text = format!("{body}. Click to see them.");
     let mut clicked = false;
@@ -47,7 +48,7 @@ fn notify(sys: &dyn Sys, body: &str) {
                 "updates",
             ])
             .stdin(Stdio::null())
-            .spawn();
+            .status();
     }
 }
 
