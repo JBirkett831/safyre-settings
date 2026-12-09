@@ -19,4 +19,5 @@ pub mod state;
 pub mod sys;
 pub mod text;
 pub mod ui;
+pub mod updates;
 pub mod worker;
