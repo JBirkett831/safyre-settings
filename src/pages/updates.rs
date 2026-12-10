@@ -175,10 +175,10 @@ impl Page for Updates {
                 "Update now installs them right away. Apps that are open use the new version after you open them again.",
             ));
         }
-        if let Some(n) = st.release {
-            v.push(note(format!(
-                "A new Safyre version is available (Fedora {n}). Moving to it can't be done here yet."
-            )));
+        if st.release.is_some() {
+            v.push(note(
+                "A new Safyre OS version is available. Moving to it can't be done here yet.",
+            ));
         }
         if self.busy.is_none() {
             let mut b = vec![(CHECK, "Check now", false)];
@@ -519,7 +519,7 @@ mod tests {
         assert!(has(&v, "Couldn't look for updates: pkcon didn't work: x."));
         assert!(has(
             &v,
-            "A new Safyre version is available (Fedora 46). Moving to it can't be done here yet."
+            "A new Safyre OS version is available. Moving to it can't be done here yet."
         ));
         assert_eq!(
             v.iter()
