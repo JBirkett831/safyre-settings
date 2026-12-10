@@ -51,22 +51,33 @@ fn main() {
             }
         }
     }
-    // One Settings: hand a plain start to the open window, if there is one.
-    // (`SAFYRE_SETTINGS_PAGE` is the screenshot path: start locally.)
-    if !from_env
-        && start.search.is_none()
-        && start.scroll == 0.0
-        && let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+    // One Settings: the first start claims it; a later plain start hands
+    // its request to that one. (`SAFYRE_SETTINGS_PAGE`, `--search` and
+    // `--scroll` are for screenshots: those start locally when another runs.)
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+    let claim = match runtime.as_deref().map(single::claim) {
+        Some(Ok(c)) => c,
+        Some(Err(e)) => {
+            eprintln!("safyre-settings: not listening for a second start: {e}");
+            None
+        }
+        None => None,
+    };
+    let plain = !from_env && start.search.is_none() && start.scroll == 0.0;
+    if claim.is_none()
+        && plain
+        && let Some(dir) = &runtime
     {
         let ask = match asked {
             Some(name) => single::Ask::Page(name),
             None => single::Ask::Show,
         };
-        if single::forward(&single::socket_path(std::path::Path::new(&dir)), &ask) {
+        let sock = single::socket_path(dir);
+        if single::forward_patiently(&sock, &ask, std::time::Duration::from_secs(3)) {
             return;
         }
     }
-    if let Err(e) = app::run(start) {
+    if let Err(e) = app::run(start, claim) {
         eprintln!("safyre-settings: {e:#}");
         std::process::exit(1);
     }

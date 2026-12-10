@@ -1,10 +1,7 @@
 //! The window's event loop: input → state, state → scene → screen; jobs
 //! to the worker, its answers back to their pages.
 
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use winit::{
     application::ApplicationHandler,
@@ -20,7 +17,7 @@ use crate::{
     pages,
     render::{Renderer, gpu::Gpu},
     scene::{self, Scene},
-    single::{self, Ask, listen},
+    single::{self, Ask},
     state::{Jobs, State},
     sys::RealSys,
     worker::Worker,
@@ -50,22 +47,20 @@ pub struct Start {
     pub scroll: f32,
 }
 
-pub fn run(start: Start) -> anyhow::Result<()> {
+/// Run the window. `claim` (see [`single::claim`]) makes it the one a
+/// second start forwards to.
+pub fn run(start: Start, claim: Option<single::Claim>) -> anyhow::Result<()> {
     let el = EventLoop::<UserEvent>::with_user_event().build()?;
     let proxy = el.create_proxy();
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+    if let Some(claim) = claim {
         let proxy = el.create_proxy();
-        let path = single::socket_path(Path::new(&dir));
-        let heard = listen(&path, move |ask| {
+        single::listen(claim, move |ask| {
             let page = match ask {
                 Ask::Page(name) => pages::find(&name),
                 Ask::Show => None,
             };
             let _ = proxy.send_event(UserEvent::Open(page));
         });
-        if let Err(e) = heard {
-            eprintln!("safyre-settings: not listening for a second start: {e}");
-        }
     }
     let clock_proxy = el.create_proxy();
     let worker = Worker::start(Box::new(RealSys::from_env()), move || {
