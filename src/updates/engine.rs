@@ -1,7 +1,8 @@
 //! The update engine behind `safyre-updates`: looks for updates, downloads
-//! them, updates apps, and keeps the shared status file honest. System
-//! packages only ever go through PackageKit's offline update (applied at
-//! the next restart); apps update live. Everything goes through `Sys`.
+//! them, updates the system and apps, and keeps the shared status file
+//! honest. The daily run only downloads; "Update now" (`apply`) installs
+//! system packages live through PackageKit and updates apps. Everything
+//! goes through `Sys`.
 
 use std::time::Duration;
 
@@ -192,7 +193,7 @@ pub fn release_after(sys: &dyn Sys) -> Option<u32> {
         .iter()
         .all(|r| {
             let url = format!("{COPR}/{r}/fedora-{n}-{arch}/repodata/repomd.xml");
-            sys.run("curl", &["-fsSI", "--max-time", "15", &url])
+            sys.run("curl", &["-fsSIL", "--max-time", "15", &url])
                 .is_ok()
         })
         .then_some(n)
@@ -201,12 +202,6 @@ pub fn release_after(sys: &dyn Sys) -> Option<u32> {
 /// Is `pid` still running?
 pub fn alive(sys: &dyn Sys, pid: u32) -> bool {
     sys.is_dir(format!("/proc/{pid}").as_ref())
-}
-
-/// Ask PackageKit to apply the prepared update at boot, then restart.
-pub fn restart(sys: &dyn Sys) -> Result<(), Failure> {
-    bus::call(sys, PK, PK_PATH, PK_OFFLINE, "Trigger", "s", &["reboot"])?;
-    sys.run("systemctl", &["reboot"]).map(|_| ())
 }
 
 /// Note what is running, for the page.
@@ -253,7 +248,12 @@ fn work(sys: &dyn Sys, mode: Mode, pid: u32, st: &mut Status) -> Result<(), Fail
     stream(
         sys,
         "pkcon",
-        &pkcon(&["refresh"]),
+        // By hand, look past the cache so a build from minutes ago shows up.
+        &pkcon(if mode == Mode::Daily {
+            &["refresh"]
+        } else {
+            &["refresh", "force"]
+        }),
         REFRESH_TIME,
         &mut |_| {},
     )
@@ -263,15 +263,17 @@ fn work(sys: &dyn Sys, mode: Mode, pid: u32, st: &mut Status) -> Result<(), Fail
     st.release = release_after(sys);
 
     if !system.is_empty() {
-        let args = pkcon(&["-y", "--only-download", "update"]);
-        with_progress(
-            sys,
-            st,
-            pid,
-            |percent| Busy::Downloading { percent },
-            "pkcon",
-            &args,
-        )?;
+        // "Update now" installs live; the daily run only downloads.
+        let (args, busy): (_, fn(Option<u8>) -> Busy) = if mode == Mode::Apply {
+            (pkcon(&["-y", "update"]), |percent| Busy::UpdatingSystem {
+                percent,
+            })
+        } else {
+            (pkcon(&["-y", "--only-download", "update"]), |percent| {
+                Busy::Downloading { percent }
+            })
+        };
+        with_progress(sys, st, pid, busy, "pkcon", &args)?;
     }
     if !apps.is_empty() {
         if mode == Mode::Apply {
@@ -376,7 +378,8 @@ mod tests {
         sys.answer("uname -m", "aarch64\n");
         sys.answer("nm-online -q -t 120", "");
         sys.answer("pkcon -p -n refresh", "Percentage:\t50\n");
-        sys.answer("pkcon -p refresh", "");
+        sys.answer("pkcon -p refresh force", "");
+        sys.answer("pkcon -p -y update", "");
         sys.answer(
             "pkcon -p -c -1 get-updates",
             "Results:\nSecurity  firefox-146.0-1.fc45.aarch64 (updates)\nNormal  bash-5.3-2.fc45.aarch64 (updates)\n",
@@ -399,8 +402,8 @@ mod tests {
             "",
         );
         sys.answer("systemctl reboot", "");
-        sys.answer(&format!("curl -fsSI --max-time 15 {REPO}/safyre/safyre/fedora-46-aarch64/repodata/repomd.xml"), "");
-        sys.answer(&format!("curl -fsSI --max-time 15 {REPO}/@asahi/fedora-remix-branding/fedora-46-aarch64/repodata/repomd.xml"), "");
+        sys.answer(&format!("curl -fsSIL --max-time 15 {REPO}/safyre/safyre/fedora-46-aarch64/repodata/repomd.xml"), "");
+        sys.answer(&format!("curl -fsSIL --max-time 15 {REPO}/@asahi/fedora-remix-branding/fedora-46-aarch64/repodata/repomd.xml"), "");
         sys
     }
 
@@ -492,12 +495,17 @@ mod tests {
     }
 
     #[test]
-    fn apply_updates_apps_live_and_prepares_the_system() {
+    fn apply_installs_system_and_apps_live() {
         let sys = fake();
         run(&sys, Mode::Apply, 1000, 77);
         let ran = sys.ran();
+        assert!(
+            ran.contains(&"pkcon -p refresh force".to_string()),
+            "{ran:?}"
+        );
         assert!(ran.contains(&"flatpak update -y --noninteractive".to_string()));
-        assert!(ran.contains(&"pkcon -p -y --only-download update".to_string()));
+        assert!(ran.contains(&"pkcon -p -y update".to_string()), "{ran:?}");
+        assert!(!ran.iter().any(|r| r.contains("--only-download")));
         assert!(
             !ran.iter()
                 .any(|r| r.contains("Trigger") || r.contains("reboot")),
@@ -538,21 +546,14 @@ mod tests {
     fn a_new_release_needs_both_repos() {
         let sys = fake();
         assert_eq!(release_after(&sys), Some(46));
-        sys.refuse(&format!("curl -fsSI --max-time 15 {REPO}/@asahi/fedora-remix-branding/fedora-46-aarch64/repodata/repomd.xml"), "404");
+        // COPR redirects every repo address; only following it tells.
+        assert!(
+            sys.ran()
+                .iter()
+                .all(|r| !r.starts_with("curl") || r.contains("-fsSIL"))
+        );
+        sys.refuse(&format!("curl -fsSIL --max-time 15 {REPO}/@asahi/fedora-remix-branding/fedora-46-aarch64/repodata/repomd.xml"), "404");
         assert_eq!(release_after(&sys), None);
-    }
-
-    #[test]
-    fn restart_triggers_then_reboots() {
-        let sys = fake();
-        restart(&sys).unwrap();
-        let ran = sys.ran();
-        let t = ran
-            .iter()
-            .position(|r| r.ends_with("org.freedesktop.PackageKit.Offline Trigger s reboot"))
-            .unwrap();
-        let r = ran.iter().position(|r| r == "systemctl reboot").unwrap();
-        assert!(t < r);
     }
 
     #[test]

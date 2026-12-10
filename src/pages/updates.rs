@@ -1,6 +1,5 @@
 //! Updates: what is waiting (system and apps), when we last looked, and the
-//! buttons to look, update apps and download system updates, or restart to
-//! install them. The work is done by the `safyre-updates@…` user units
+//! buttons to look and to update everything (system and apps) right away. The work is done by the `safyre-updates@…` user units
 //! (see `crate::updates::engine`); this page starts them, reads the shared
 //! status file, and lists only from caches, never from the servers.
 
@@ -12,16 +11,13 @@ use crate::{
     ui::{Event, Id, Widget, buttons, error, heading, info, info_line, note},
     updates::{
         Busy, Pkg, Status, ago,
-        engine::{alive, pending, restart, system_prepared},
+        engine::{alive, pending},
         load,
     },
 };
 
 const CHECK: Id = 1;
 const UPDATE: Id = 2;
-const RESTART: Id = 3;
-const RESTART_NOW: Id = 4;
-const NOT_NOW: Id = 5;
 
 /// How often the page looks again while something is going on...
 const POLL: Duration = Duration::from_secs(1);
@@ -41,13 +37,11 @@ struct Read {
     now: u64,
     /// Fresh cached lists replace the file's; `None` while busy.
     lists: Option<Result<Lists, Failure>>,
-    prepared: bool,
 }
 
 enum Msg {
     Read(Box<Read>),
     Started(Result<(), Failure>),
-    Restarted(Result<(), Failure>),
 }
 
 #[derive(Default)]
@@ -55,9 +49,7 @@ pub struct Updates {
     status: Option<Status>,
     busy: Option<Busy>,
     now: u64,
-    prepared: bool,
     error: Option<String>,
-    confirm: bool,
     open: bool,
     /// When the next read is due.
     next: Option<Instant>,
@@ -75,7 +67,6 @@ fn read_job() -> Job {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let mut prepared = status.system_ready;
         let mut lists = None;
         if busy.is_none() {
             let r = pending(sys, true);
@@ -83,7 +74,6 @@ fn read_job() -> Job {
                 status.system = system.clone();
                 status.apps = apps.clone();
             }
-            prepared = system_prepared(sys);
             lists = Some(r);
         }
         Msg::Read(Box::new(Read {
@@ -91,7 +81,6 @@ fn read_job() -> Job {
             busy,
             now,
             lists,
-            prepared,
         }))
     })
 }
@@ -115,6 +104,7 @@ fn busy_words(b: Busy) -> String {
         Busy::Checking => "Looking for updates…".into(),
         Busy::Downloading { percent } => with("Downloading system updates…", percent),
         Busy::UpdatingApps { percent } => with("Updating apps…", percent),
+        Busy::UpdatingSystem { percent } => with("Updating the system…", percent),
     }
 }
 
@@ -142,13 +132,11 @@ impl Updates {
 impl Page for Updates {
     fn open(&mut self, _cx: &Cx) -> Vec<Job> {
         self.open = true;
-        self.confirm = false;
         vec![read_job()]
     }
 
     fn close(&mut self) {
         self.open = false;
-        self.confirm = false;
         self.next = None;
         self.grace_until = None;
     }
@@ -182,9 +170,9 @@ impl Page for Updates {
                 "Apps that are open update the next time you open them.",
             ));
         }
-        if system && self.prepared {
+        if system {
             v.push(note(
-                "System updates are downloaded. They are installed while your computer restarts.",
+                "Update now installs them right away. Apps that are open use the new version after you open them again.",
             ));
         }
         if let Some(n) = st.release {
@@ -193,26 +181,11 @@ impl Page for Updates {
             )));
         }
         if self.busy.is_none() {
-            if self.confirm {
-                let n = st.system.len();
-                v.push(info_line(format!(
-                    "Your computer will restart and install {n} update{}. Save your work first.",
-                    if n == 1 { "" } else { "s" }
-                )));
-                v.push(buttons(&[
-                    (RESTART_NOW, "Restart now", false),
-                    (NOT_NOW, "Not now", false),
-                ]));
-            } else {
-                let mut b = vec![(CHECK, "Check now", false)];
-                if system && self.prepared {
-                    b.push((RESTART, "Restart and update", false));
-                }
-                if !st.apps.is_empty() || (system && !self.prepared) {
-                    b.insert(1, (UPDATE, "Update now", false));
-                }
-                v.push(buttons(&b));
+            let mut b = vec![(CHECK, "Check now", false)];
+            if waiting {
+                b.push((UPDATE, "Update now", false));
             }
+            v.push(buttons(&b));
         }
         v
     }
@@ -226,18 +199,6 @@ impl Page for Updates {
                 self.error = None;
                 self.grace_until = Some(cx.now + GRACE);
                 vec![start_job(if id == CHECK { "check" } else { "apply" })]
-            }
-            RESTART => {
-                self.confirm = true;
-                vec![]
-            }
-            NOT_NOW => {
-                self.confirm = false;
-                vec![]
-            }
-            RESTART_NOW => {
-                self.error = None;
-                vec![Job::new(|sys: &dyn Sys| Msg::Restarted(restart(sys)))]
             }
             _ => vec![],
         }
@@ -257,18 +218,15 @@ impl Page for Updates {
                 self.status = Some(r.status);
                 self.busy = r.busy;
                 self.now = r.now;
-                self.prepared = r.prepared;
                 self.schedule(cx);
             }
-            Msg::Started(Err(e)) | Msg::Restarted(Err(e)) => {
+            Msg::Started(Err(e)) => {
                 self.error = Some(e.sentence());
-                self.confirm = false;
                 self.grace_until = None;
             }
             Msg::Started(Ok(())) => {
                 self.next = self.open.then(|| cx.now + POLL);
             }
-            Msg::Restarted(Ok(())) => {}
         }
         vec![]
     }
@@ -289,13 +247,7 @@ impl Page for Updates {
     }
 
     fn words(&self) -> &'static [&'static str] {
-        &[
-            "Software update",
-            "Upgrade",
-            "Flatpak",
-            "Restart and update",
-            "Download",
-        ]
+        &["Software update", "Upgrade", "Flatpak", "Download"]
     }
 }
 
@@ -309,7 +261,6 @@ mod tests {
     };
 
     const COLS: &str = "--columns=name,application,version,branch";
-    const BUS: &str = "busctl --json=short";
     const PK: &str =
         "org.freedesktop.PackageKit /org/freedesktop/PackageKit org.freedesktop.PackageKit.Offline";
     const APPLY: &str = "systemctl --user start --no-block safyre-updates@apply.service";
@@ -470,81 +421,16 @@ mod tests {
     }
 
     #[test]
-    fn prepared_system_updates_offer_a_restart_with_a_second_press() {
+    fn system_updates_offer_update_now_and_say_it_installs_live() {
         let sys = world(TWO, "", true);
-        let (mut p, cx) = opened_page(&sys);
+        let (p, cx) = opened_page(&sys);
         let v = p.view(&cx);
-        assert_eq!(labels(&v), ["Check now", "Restart and update"]);
+        assert_eq!(labels(&v), ["Check now", "Update now"]);
         assert!(has(
             &v,
-            "System updates are downloaded. They are installed while your computer restarts."
+            "Update now installs them right away. Apps that are open use the new version after you open them again."
         ));
-        send(&mut p, Event::Click(RESTART), &sys, &cx);
-        let v = p.view(&cx);
-        assert!(has(
-            &v,
-            "Your computer will restart and install 2 updates. Save your work first."
-        ));
-        assert_eq!(labels(&v), ["Restart now", "Not now"]);
-        assert!(!sys.ran().iter().any(|r| r == "systemctl reboot"));
-    }
-
-    #[test]
-    fn restart_now_triggers_the_offline_update_and_reboots() {
-        let sys = world(TWO, "", true);
-        sys.answer(
-            &format!("{BUS} --timeout=120 -- call {PK} Trigger s reboot"),
-            "",
-        );
-        sys.answer("systemctl reboot", "");
-        let (mut p, cx) = opened_page(&sys);
-        send(&mut p, Event::Click(RESTART), &sys, &cx);
-        assert!(!sys.ran().iter().any(|r| r == "systemctl reboot"));
-        send(&mut p, Event::Click(RESTART_NOW), &sys, &cx);
-        assert!(sys.ran().iter().any(|r| r == "systemctl reboot"));
-    }
-
-    #[test]
-    fn not_now_goes_back_and_a_refused_restart_says_why() {
-        let sys = world(TWO, "", true);
-        let (mut p, cx) = opened_page(&sys);
-        send(&mut p, Event::Click(RESTART), &sys, &cx);
-        send(&mut p, Event::Click(NOT_NOW), &sys, &cx);
-        assert_eq!(labels(&p.view(&cx)), ["Check now", "Restart and update"]);
-        send(&mut p, Event::Click(RESTART), &sys, &cx);
-        sys.refuse(
-            &format!("{BUS} --timeout=120 -- call {PK} Trigger s reboot"),
-            "Access denied",
-        );
-        send(&mut p, Event::Click(RESTART_NOW), &sys, &cx);
-        let v = p.view(&cx);
-        assert!(has(&v, "busctl didn't work: Access denied."), "{v:#?}");
-        assert_eq!(labels(&v), ["Check now", "Restart and update"]);
-    }
-
-    #[test]
-    fn leaving_the_page_clears_the_question() {
-        let sys = world(TWO, "", true);
-        let (mut p, cx) = opened_page(&sys);
-        send(&mut p, Event::Click(RESTART), &sys, &cx);
-        p.close();
-        assert_eq!(labels(&p.view(&cx)), ["Check now", "Restart and update"]);
-        assert!(p.wake_at().is_none());
-    }
-
-    #[test]
-    fn one_system_update_is_singular() {
-        let sys = world(
-            "Results:\nNormal  bash-5.3-2.fc45.aarch64 (updates)\n",
-            "",
-            true,
-        );
-        let (mut p, cx) = opened_page(&sys);
-        send(&mut p, Event::Click(RESTART), &sys, &cx);
-        assert!(has(
-            &p.view(&cx),
-            "Your computer will restart and install 1 update. Save your work first."
-        ));
+        assert!(!sys.ran().iter().any(|r| r.contains("reboot")));
     }
 
     #[test]
@@ -591,6 +477,10 @@ mod tests {
         assert_eq!(
             busy_words(Busy::UpdatingApps { percent: Some(7) }),
             "Updating apps… 7%"
+        );
+        assert_eq!(
+            busy_words(Busy::UpdatingSystem { percent: Some(30) }),
+            "Updating the system… 30%"
         );
     }
 

@@ -137,6 +137,7 @@ pub enum Busy {
     Checking,
     Downloading { percent: Option<u8> },
     UpdatingApps { percent: Option<u8> },
+    UpdatingSystem { percent: Option<u8> },
 }
 
 /// What the engine last found and is doing; kept in [`status_path`] so the
