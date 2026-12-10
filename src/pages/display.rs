@@ -9,12 +9,14 @@
 use std::time::{Duration, Instant};
 
 use crate::{
+    greeter,
     meniscus::{self, Mode, Output},
     page::{Cx, Job, Page, Reply},
     settings::{Local, load_job, round},
     sys::Sys,
     ui::{
-        Event, Id, Widget, ask, buttons, choice, error, heading, info_line, note, slider, switch,
+        Event, Id, Widget, ask, button, buttons, choice, error, heading, info_line, note, slider,
+        switch,
     },
 };
 
@@ -26,6 +28,7 @@ pub const REVERT_AFTER: Duration = Duration::from_secs(15);
 const BRIGHTNESS: Id = 1;
 const KEEP: Id = 2;
 const UNDO: Id = 3;
+const LOGIN: Id = 4;
 // Per screen: base + screen index.
 const ON: Id = 100;
 const MODE: Id = 200;
@@ -64,6 +67,8 @@ pub struct Display {
     revert: Option<Revert>,
     /// What just happened ("Went back…", or why not).
     status: Option<(String, bool)>,
+    /// The last "Use on the login screen": done, or why not.
+    login: Option<Result<(), String>>,
 }
 
 fn read_brightness(sys: &dyn Sys) -> Result<f64, String> {
@@ -311,6 +316,14 @@ impl Page for Display {
             Some(Ok(_)) => self.screen_widgets(&mut v),
             None => {}
         }
+        if !self.outputs().is_empty() {
+            v.push(button(LOGIN, "Use these scales on the login screen too"));
+            match &self.login {
+                Some(Ok(())) => v.push(info_line("The login screen uses these scales now.")),
+                Some(Err(e)) => v.push(error(e)),
+                None => {}
+            }
+        }
 
         // meniscus reads [night_light] but can't draw it yet: say so
         // rather than show controls that do nothing.
@@ -332,6 +345,19 @@ impl Page for Display {
                 vec![read_outputs()]
             }
             Event::Click(UNDO) => self.undo("Went back."),
+            Event::Click(LOGIN) => {
+                self.login = None;
+                let scales: Vec<(String, f64)> = self
+                    .outputs()
+                    .iter()
+                    .map(|o| (o.name.clone(), round(self.scale_of(o), 2)))
+                    .collect();
+                vec![greeter::edit_job(move |g| {
+                    for (name, scale) in scales {
+                        g.set(&["display", &name, "scale"], scale);
+                    }
+                })]
+            }
             Event::Toggle(id, on) if (ON..ON + 100).contains(&id) => {
                 let i = (id - ON) as usize;
                 if i == 0 {
@@ -427,6 +453,13 @@ impl Page for Display {
     fn on_reply(&mut self, reply: Reply, _cx: &Cx) -> Vec<Job> {
         let Err(reply) = self.local.take(reply) else {
             return vec![];
+        };
+        let reply = match reply.downcast::<greeter::Saved>() {
+            Ok(saved) => {
+                self.login = Some(saved.0);
+                return vec![];
+            }
+            Err(r) => r,
         };
         let Ok(msg) = reply.downcast::<Msg>() else {
             return vec![];
@@ -532,6 +565,23 @@ mod tests {
         assert!(l.contains(&"Built-in display (eDP-1)".to_string()), "{l:?}");
         assert!(l.contains(&"Dell U2720Q (HDMI-A-1)".to_string()), "{l:?}");
         assert_eq!(p.place_of(1), Some(1), "right of the laptop");
+    }
+
+    #[test]
+    fn scales_go_to_the_login_screen() {
+        let sys = fake();
+        let cx = Cx::now();
+        sys.file(sys.settings_path(), "[display.eDP-1]\nscale = 1.5\n");
+        let mut p = Display::default();
+        opened(&mut p, &sys, &cx);
+        send(&mut p, Event::Click(LOGIN), &sys, &cx);
+        let ran = sys.ran();
+        let last = ran.last().unwrap();
+        assert!(last.starts_with("pkexec sh -c "), "{last}");
+        assert!(
+            last.ends_with("[display.eDP-1]\nscale = 1.5\n\n[display.HDMI-A-1]\nscale = 2.0\n"),
+            "{last}"
+        );
     }
 
     #[test]

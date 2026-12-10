@@ -3,10 +3,14 @@
 //! meniscus's shortcuts (view only, from `meniscus --list-bindings`).
 
 use crate::{
+    greeter,
     meniscus::{self, Binding},
     page::{Cx, Job, Page, Reply},
     settings::{Local, Settings, load_job},
-    ui::{Event, Id, RowExt, Widget, choice, error, field, heading, info, note, row, slider},
+    ui::{
+        Event, Id, RowExt, Widget, button, choice, error, field, heading, info, info_line, note,
+        row, slider,
+    },
 };
 
 pub const EVDEV: &str = "/usr/share/X11/xkb/rules/evdev.lst";
@@ -15,6 +19,7 @@ const ADD: Id = 1;
 const SWITCH: Id = 2;
 const DELAY: Id = 3;
 const RATE: Id = 4;
+const LOGIN: Id = 5;
 const LAYOUT: Id = 100;
 const HIT: Id = 200;
 /// How many matches the add field shows.
@@ -121,6 +126,8 @@ pub struct Keyboard {
     catalogue_error: Option<String>,
     bindings: Option<Result<Vec<Binding>, String>>,
     query: String,
+    /// The last "Use on the login screen": done, or why not.
+    login: Option<Result<(), String>>,
 }
 
 /// (layouts, variants), padded to the same length.
@@ -250,6 +257,12 @@ impl Page for Keyboard {
                 chosen,
             ));
         }
+        v.push(button(LOGIN, "Use on the login screen too"));
+        match &self.login {
+            Some(Ok(())) => v.push(info_line("The login screen uses these layouts now.")),
+            Some(Err(e)) => v.push(error(e)),
+            None => {}
+        }
         v.push(heading("Typing"));
         let delay = s.int(&["keyboard", "repeat_delay"]).unwrap_or(400);
         v.push(slider(
@@ -317,6 +330,22 @@ impl Page for Keyboard {
                     _ => vec![],
                 }
             }
+            Event::Click(LOGIN) => {
+                self.login = None;
+                let list = layouts(&self.local.s);
+                let opts = self
+                    .local
+                    .s
+                    .str(&["keyboard", "options"])
+                    .map(str::to_string);
+                vec![greeter::edit_job(move |g| {
+                    write_layouts(g, &list);
+                    match opts {
+                        Some(o) => g.set(&["keyboard", "options"], o),
+                        None => g.remove(&["keyboard", "options"]),
+                    }
+                })]
+            }
             Event::Choose(SWITCH, n) => match SWITCHES.get(n) {
                 Some((grp, _)) => {
                     let opts = with_switch(
@@ -348,6 +377,13 @@ impl Page for Keyboard {
     fn on_reply(&mut self, reply: Reply, _cx: &Cx) -> Vec<Job> {
         let Err(reply) = self.local.take(reply) else {
             return vec![];
+        };
+        let reply = match reply.downcast::<greeter::Saved>() {
+            Ok(saved) => {
+                self.login = Some(saved.0);
+                return vec![];
+            }
+            Err(r) => r,
         };
         if let Ok(msg) = reply.downcast::<Msg>() {
             match *msg {
@@ -441,6 +477,35 @@ mod tests {
             sys.read_file(sys.settings_path())
                 .unwrap()
                 .contains("[\"de\"]")
+        );
+    }
+
+    #[test]
+    fn layouts_go_to_the_login_screen() {
+        let sys = fake();
+        let cx = Cx::now();
+        sys.file(
+            sys.settings_path(),
+            "[keyboard]\nlayouts = [\"de\", \"us\"]\nvariants = [\"nodeadkeys\", \"\"]\noptions = \"grp:caps_toggle\"\n",
+        );
+        let mut p = Keyboard::default();
+        opened(&mut p, &sys, &cx);
+        send(&mut p, Event::Click(LOGIN), &sys, &cx);
+        let ran = sys.ran();
+        let last = ran.last().unwrap();
+        assert!(last.starts_with("pkexec sh -c "), "{last}");
+        assert!(
+            last.ends_with(
+                "[keyboard]\nlayouts = [\"de\", \"us\"]\nvariants = [\"nodeadkeys\", \"\"]\noptions = \"grp:caps_toggle\"\n"
+            ),
+            "{last}"
+        );
+        // The fake pkexec isn't answered: that is said, not hidden.
+        assert!(matches!(p.login, Some(Err(_))));
+        assert!(
+            p.view(&cx)
+                .iter()
+                .any(|w| matches!(w, Widget::Status { .. }))
         );
     }
 

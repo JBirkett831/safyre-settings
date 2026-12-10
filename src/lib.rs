@@ -7,6 +7,7 @@
 
 pub mod app;
 pub mod clock;
+pub mod greeter;
 pub mod meniscus;
 pub mod page;
 pub mod pages;
