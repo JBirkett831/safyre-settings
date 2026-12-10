@@ -10,7 +10,7 @@ use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
     event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, ModifiersState, NamedKey},
     platform::wayland::WindowAttributesExtWayland,
     window::{UserAttentionType, Window, WindowId},
@@ -33,6 +33,8 @@ enum UserEvent {
     Wake,
     /// A second start asked for this window (and maybe a page).
     Open(Option<usize>),
+    /// The local (hour, minute), read off the UI thread.
+    Clock(Option<(u32, u32)>),
 }
 
 /// Frame interval while something glows gold (it breathes).
@@ -65,6 +67,7 @@ pub fn run(start: Start) -> anyhow::Result<()> {
             eprintln!("safyre-settings: not listening for a second start: {e}");
         }
     }
+    let clock_proxy = el.create_proxy();
     let worker = Worker::start(Box::new(RealSys::from_env()), move || {
         let _ = proxy.send_event(UserEvent::Wake);
     });
@@ -78,6 +81,7 @@ pub fn run(start: Start) -> anyhow::Result<()> {
         started: Instant::now(),
         error: None,
         worker,
+        clock_proxy,
     };
     let now = Instant::now();
     if let Some(p) = start.page {
@@ -106,6 +110,8 @@ struct App {
     started: Instant,
     error: Option<anyhow::Error>,
     worker: Worker,
+    /// Hands the time read on its own thread back to the event loop.
+    clock_proxy: EventLoopProxy<UserEvent>,
 }
 
 impl App {
@@ -190,7 +196,13 @@ impl App {
         let size = gpu.window.inner_size();
         let (w, h) = (size.width as f32 / scale, size.height as f32 / scale);
         renderer.set_scale(scale);
-        self.state.refresh_clock(Instant::now());
+        if self.state.clock_wanted(Instant::now()) {
+            // `date` is a process: never wait for it here.
+            let (read, proxy) = (self.state.clock_source, self.clock_proxy.clone());
+            std::thread::spawn(move || {
+                let _ = proxy.send_event(UserEvent::Clock(read()));
+            });
+        }
         self.scene = scene::build(&mut self.state, w, h, Instant::now());
         let t = self.started.elapsed().as_secs_f32();
         let pulse = 1.0 + 0.2 * (t * std::f32::consts::TAU / 2.2).sin();
@@ -202,6 +214,9 @@ impl App {
 impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, _el: &ActiveEventLoop, ev: UserEvent) {
         let now = Instant::now();
+        if let UserEvent::Clock(hm) = ev {
+            self.state.set_clock(hm);
+        }
         if let UserEvent::Open(page) = ev {
             if let Some(i) = page {
                 let jobs = self.state.open(i, now);

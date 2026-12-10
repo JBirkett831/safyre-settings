@@ -328,25 +328,45 @@ impl State {
     }
 
     /// On the home screen, read the time when a new minute has begun.
+    /// (Here, for tests; the app reads it off the UI thread, see
+    /// [`State::clock_wanted`].)
     pub fn refresh_clock(&mut self, now: Instant) {
         self.refresh_clock_at(now, std::time::SystemTime::now());
     }
 
     /// `refresh_clock` at a given wall-clock time.
     pub fn refresh_clock_at(&mut self, now: Instant, wall: std::time::SystemTime) {
+        if self.clock_wanted_at(now, wall) {
+            self.set_clock((self.clock_source)());
+        }
+    }
+
+    /// Whether the time should be read now (on the home screen, when a new
+    /// minute has begun). If so, it is taken as read until the next minute:
+    /// hand what `clock_source` says to [`State::set_clock`].
+    pub fn clock_wanted(&mut self, now: Instant) -> bool {
+        self.clock_wanted_at(now, std::time::SystemTime::now())
+    }
+
+    fn clock_wanted_at(&mut self, now: Instant, wall: std::time::SystemTime) -> bool {
         if self.screen != Screen::Home {
             self.clock_due = None;
-            return;
+            return false;
         }
         if self
             .clock_due
             .is_some_and(|(due, wall_due)| now < due && wall < wall_due)
         {
-            return;
+            return false;
         }
-        self.clock = (self.clock_source)().map(|(h, m)| crate::clock::twelve_hour(h, m));
         let wait = crate::clock::next_minute(wall);
         self.clock_due = Some((now + wait, wall + wait));
+        true
+    }
+
+    /// The local (hour, minute) just read, if it could be.
+    pub fn set_clock(&mut self, hm: Option<(u32, u32)>) {
+        self.clock = hm.map(|(h, m)| crate::clock::twelve_hour(h, m));
     }
 
     fn field_text(&self, id: Id, cx: &Cx) -> Option<String> {
@@ -814,5 +834,18 @@ mod tests {
         };
         s.refresh_clock(Instant::now());
         assert_eq!(s.clock, None);
+    }
+
+    #[test]
+    fn the_app_reads_the_clock_once_a_minute_elsewhere() {
+        let mut s = State {
+            clock_source: || panic!("not read on the UI thread"),
+            ..State::default()
+        };
+        let now = Instant::now();
+        assert!(s.clock_wanted(now));
+        assert!(!s.clock_wanted(now), "asked once per minute");
+        s.set_clock(Some((15, 42)));
+        assert_eq!(s.clock.as_deref(), Some("3:42 PM"));
     }
 }
