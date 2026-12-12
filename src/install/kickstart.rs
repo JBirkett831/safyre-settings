@@ -99,9 +99,8 @@ pub fn kickstart(input: &KsInput) -> Result<String, KsError> {
     if !kb.x_variant.is_empty() {
         keyboard.push_str(&format!(" --xvariant={}", kb.x_variant));
     }
-    if !kb.x_options.is_empty() {
-        keyboard.push_str(&format!(" --xoptions={}", kb.x_options));
-    }
+    // x_options is checked but not written: Anaconda rejects some xkb
+    // options (e.g. terminate:ctrl_alt_bksp) and fails the install.
 
     Ok(format!(
         "cmdline\n\
@@ -185,14 +184,14 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_variant_and_options_when_set() {
+    fn keyboard_variant_when_set_and_options_never_emitted() {
         let mut i = input();
         i.keyboard.x_layouts = "us,de".into();
         i.keyboard.x_variant = "intl".into();
-        i.keyboard.x_options = "grp:alt_shift_toggle".into();
-        assert!(kickstart(&i).unwrap().contains(
-            "keyboard --vckeymap=us --xlayouts=us,de --xvariant=intl --xoptions=grp:alt_shift_toggle\n"
-        ));
+        i.keyboard.x_options = "terminate:ctrl_alt_bksp".into();
+        let ks = kickstart(&i).unwrap();
+        assert!(ks.contains("\nkeyboard --vckeymap=us --xlayouts=us,de --xvariant=intl\n"));
+        assert!(!ks.contains("xoptions"));
     }
 
     #[test]
