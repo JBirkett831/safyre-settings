@@ -1445,6 +1445,16 @@ mod tests {
     }
 
     #[test]
+    fn anaconda_saves_no_logs_or_kickstarts_on_the_installed_system() {
+        // Its log copy (/var/log/anaconda, /root/original-ks.cfg) runs after
+        // %post, so the post script can't remove it: tell Anaconda not to.
+        assert_eq!(
+            Config::production().anaconda,
+            strings(&["anaconda", "--cmdline", "--nosave=all", "--kickstart"])
+        );
+    }
+
+    #[test]
     fn odd_live_xkb_options_keep_the_layout() {
         let sys = FakeSys::new();
         sys.answer(

@@ -6,8 +6,10 @@
 /// spike showed `--liveinst` ignores the kickstart, so this is `liveimg`.
 pub const LIVE_PAYLOAD: &str = "liveimg --url=file:///run/initramfs/live/LiveOS/squashfs.img";
 
-/// How the helper runs Anaconda; the kickstart path goes last.
-pub const ANACONDA_ARGV: [&str; 3] = ["anaconda", "--cmdline", "--kickstart"];
+/// How the helper runs Anaconda; the kickstart path goes last. `--nosave=all`:
+/// no logs or kickstarts copied into the installed system (that runs after
+/// %post, so the post script could not remove them).
+pub const ANACONDA_ARGV: [&str; 4] = ["anaconda", "--cmdline", "--nosave=all", "--kickstart"];
 
 /// Shipped in the live image, copied into the target.
 pub const POST_SCRIPT: &str = "/usr/libexec/safyre-install-post";
