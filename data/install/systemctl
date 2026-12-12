@@ -1,0 +1,17 @@
+#!/bin/sh
+# Installed as /usr/libexec/safyre-install/bin/systemctl and put first in
+# Anaconda's PATH by safyre-install-helper. Anaconda (kickstart mode, no
+# `reboot` line) reboots the machine when it exits; on the live system
+# that would pull the desktop away mid-sentence, so this refuses
+# reboot/poweroff/halt/kexec (the person presses Restart in the Install
+# drop instead) and passes everything else to the real systemctl.
+for a in "$@"; do
+    case $a in
+    reboot | poweroff | halt | kexec)
+        echo "safyre-install: refused systemctl $*" >&2
+        logger -t safyre-install "refused systemctl $*" 2>/dev/null
+        exit 0
+        ;;
+    esac
+done
+exec /usr/bin/systemctl "$@"

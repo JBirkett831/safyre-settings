@@ -365,6 +365,35 @@ mod tests {
     }
 
     #[test]
+    fn no_flatpak_installed_is_not_an_error() {
+        // Systems installed from the ISO have no flatpak at all.
+        let sys = FakeSys::new();
+        sys.file("/proc/77/stat", "x");
+        sys.answer("pkcon -p -c -1 get-updates", TWO);
+        sys.answer(
+            &format!("busctl --json=short get-property {PK} UpdatePrepared"),
+            "{\"type\":\"b\",\"data\":false}\n",
+        );
+        sys.answer(CHECK_UNIT, "");
+        sys.answer(APPLY, "");
+        let (p, cx) = opened_page(&sys);
+        let v = p.view(&cx);
+        assert!(
+            !v.iter().any(|w| matches!(
+                w,
+                Widget::Status {
+                    tone: crate::ui::Tone::Error,
+                    ..
+                }
+            )),
+            "{v:#?}"
+        );
+        assert!(has(&v, "firefox"), "{v:#?}");
+        assert!(!has(&v, "Apps"), "{v:#?}");
+        assert_eq!(labels(&v), ["Check now", "Update now"]);
+    }
+
+    #[test]
     fn never_checked_says_never() {
         let sys = world(
             "Results:\nThere are no updates available at this time.\n",

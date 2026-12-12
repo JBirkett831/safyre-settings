@@ -19,15 +19,22 @@ pub enum Progress {
 pub struct ProgressState {
     percent: u8,
     wrote_disk: bool,
-    over: bool,
+    /// How it ended, once it has.
+    end: Option<Progress>,
 }
 
 impl ProgressState {
-    /// Where the install stands now.
+    /// Where the install stands now: its outcome once it has ended, else
+    /// the last step (none before the first).
     pub fn current(&self) -> Option<Progress> {
-        (self.percent > 0).then_some(Progress::Step {
+        self.end.or((self.percent > 0).then_some(Progress::Step {
             percent: self.percent,
-        })
+        }))
+    }
+
+    /// A partition table has been written: the disk is no longer as it was.
+    pub fn wrote_disk(&self) -> bool {
+        self.wrote_disk
     }
 
     fn step(&mut self, percent: u8) -> Option<Progress> {
@@ -39,10 +46,11 @@ impl ProgressState {
     }
 
     fn fail(&mut self) -> Option<Progress> {
-        self.over = true;
-        Some(Progress::Failed {
+        let end = Progress::Failed {
             wrote_disk: self.wrote_disk,
-        })
+        };
+        self.end = Some(end);
+        Some(end)
     }
 }
 
@@ -51,7 +59,7 @@ impl ProgressState {
 /// moves forward; a failure line ends it at once, `Complete!` ends it as
 /// done, and nothing is reported after that.
 pub fn parse_anaconda_line(line: &str, state: &mut ProgressState) -> Option<Progress> {
-    if state.over {
+    if state.end.is_some() {
         return None;
     }
     let line = line.trim();
@@ -61,7 +69,7 @@ pub fn parse_anaconda_line(line: &str, state: &mut ProgressState) -> Option<Prog
         return state.fail();
     }
     if line == "Complete!" {
-        state.over = true;
+        state.end = Some(Progress::Done);
         return Some(Progress::Done);
     }
     if let Some(n) = line
@@ -176,6 +184,22 @@ mod tests {
         parse_anaconda_line("The exact error message is:", &mut st);
         assert_eq!(parse_anaconda_line("Complete!", &mut st), None);
         assert_eq!(parse_anaconda_line("Installing boot loader", &mut st), None);
+    }
+
+    #[test]
+    fn current_is_the_outcome_once_over() {
+        let mut st = ProgressState::default();
+        assert_eq!(st.current(), None);
+        parse_anaconda_line("Installing boot loader", &mut st);
+        assert_eq!(st.current(), Some(Progress::Step { percent: 86 }));
+        parse_anaconda_line("Complete!", &mut st);
+        assert_eq!(st.current(), Some(Progress::Done));
+        let mut st = ProgressState::default();
+        for l in LATE.lines() {
+            parse_anaconda_line(l, &mut st);
+        }
+        assert_eq!(st.current(), Some(Progress::Failed { wrote_disk: true }));
+        assert!(st.wrote_disk());
     }
 
     #[test]

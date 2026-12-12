@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Install Safyre OS
+Comment=Put Safyre on this computer's disk
+Exec=safyre-install
+Icon=system-software-install
+Categories=System;
+Keywords=install;disk;setup;
+StartupWMClass=safyre-install

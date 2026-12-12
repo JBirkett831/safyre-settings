@@ -20,6 +20,8 @@ pub enum Reply {
     /// An install is already running; `Start` does not begin a second.
     Busy,
     Status(Progress),
+    /// No install has been started since the live system came up.
+    Idle,
     Error(String),
 }
 
@@ -63,6 +65,7 @@ mod tests {
             }]),
             Reply::Started,
             Reply::Busy,
+            Reply::Idle,
             Reply::Status(Progress::Step { percent: 40 }),
             Reply::Status(Progress::Done),
             Reply::Status(Progress::Failed { wrote_disk: true }),

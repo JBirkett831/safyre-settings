@@ -50,6 +50,18 @@ the only place `unsafe` is allowed).
   files: `RealSys` in the app, `FakeSys` in tests.
 - `src/settings.rs` — settings.toml (toml_edit) and the `Local` helper.
 - `src/meniscus.rs` — outputs.json and `--list-bindings`.
+- `src/install/` — the live system's **Install Safyre OS** drop
+  (`safyre-install`, `install/view.rs`) and its root helper
+  (`/usr/libexec/safyre-install-helper`, run through pkexec, polkit action
+  `org.safyre.install`; `install/helper.rs`), which runs Anaconda hidden
+  with `data/install/systemctl` (installed in
+  `/usr/libexec/safyre-install/bin`) first in its PATH. Try the drop
+  without root or Anaconda:
+
+      SAFYRE_INSTALL_HELPER=target/debug/safyre-install-helper \
+      SAFYRE_INSTALL_ANACONDA=$PWD/tests/fake-anaconda.sh \
+      SAFYRE_INSTALL_LSBLK=tests/fixtures/lsblk-sizes.json \
+      FAKE_LOG=$PWD/tests/fixtures/anaconda-ok.log target/debug/safyre-install
 
 ### Adding a page
 
