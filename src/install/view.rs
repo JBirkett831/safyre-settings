@@ -22,6 +22,7 @@ pub const RESTART: &str = "Restart";
 pub const FAILED_UNTOUCHED: &str = "Install didn't finish. Nothing else was changed.";
 pub const FAILED: &str = "Install didn't finish.";
 pub const DETAILS: &str = "Details";
+pub const TRY_AGAIN: &str = "Try again";
 
 /// How often the drop asks how the install is going.
 pub const POLL: Duration = Duration::from_millis(500);
@@ -30,6 +31,7 @@ pub const POLL: Duration = Duration::from_millis(500);
 const B_INSTALL: u32 = 1;
 const B_RESTART: u32 = 2;
 const B_DETAILS: u32 = 3;
+const B_TRY_AGAIN: u32 = 4;
 
 const DARK: f32 = 0.1;
 const MID: f32 = 0.42;
@@ -211,6 +213,12 @@ impl InstallDrop {
             }
             (Phase::Done, Target::Button(B_RESTART)) => Some(Action::Send(Request::Restart)),
             (Phase::Failed { .. }, Target::Button(B_DETAILS)) => Some(Action::OpenLogs),
+            // Back to the disks (the helper refuses while one still runs).
+            (Phase::Failed { .. }, Target::Button(B_TRY_AGAIN)) => {
+                self.note = None;
+                self.phase = Phase::Waiting;
+                Some(Action::Send(Request::List))
+            }
             _ => None,
         }
     }
@@ -337,7 +345,7 @@ impl InstallDrop {
                     FAILED_UNTOUCHED
                 };
                 let lines = wrap(said, TEXT + 1.0, 1.4 * r);
-                let y0 = cy - 0.14 * r - (lines.len() as f32 - 1.0) * 9.0;
+                let y0 = cy - 0.30 * r - (lines.len() as f32 - 1.0) * 9.0;
                 for (i, l) in lines.iter().enumerate() {
                     centred(
                         &mut scene.items,
@@ -348,8 +356,10 @@ impl InstallDrop {
                         DARK,
                     );
                 }
+                let ty = cy - 0.06 * r;
+                button(&mut scene, cx, ty, TRY_AGAIN, B_TRY_AGAIN, true);
                 // The Details bead: opens the logs in Files.
-                let by = cy + 0.22 * r;
+                let by = ty + 62.0;
                 scene.items.push(Item::Drop {
                     x: cx,
                     y: by,
@@ -630,6 +640,53 @@ mod tests {
         let t = texts(&scene(&d));
         assert_eq!(t[1], FAILED);
         assert!(!t.join(" ").contains("Nothing else"));
+    }
+
+    #[test]
+    fn failure_can_be_tried_again() {
+        let mut d = InstallDrop::new();
+        d.reply(
+            Reply::Disks(vec![
+                disk("/dev/vda", "A · 64 GB"),
+                disk("/dev/vdb", "B · 64 GB"),
+            ]),
+            no_auto,
+        );
+        let s = scene(&d);
+        let (x, y) = spot(&s, Target::Row(1));
+        d.click(hit(&s, x, y));
+        let s = scene(&d);
+        let (x, y) = spot(&s, Target::Button(B_INSTALL));
+        d.click(hit(&s, x, y));
+        d.reply(
+            Reply::Status(Progress::Failed { wrote_disk: true }),
+            no_auto,
+        );
+        d.reply(Reply::Error("Something went wrong.".into()), no_auto);
+        let s = scene(&d);
+        assert!(texts(&s).contains(&TRY_AGAIN.to_string()));
+        let (x, y) = spot(&s, Target::Button(B_TRY_AGAIN));
+        assert_eq!(d.click(hit(&s, x, y)), Some(Action::Send(Request::List)));
+        assert_eq!(d.phase, Phase::Waiting);
+        assert_eq!(d.note, None);
+        d.reply(
+            Reply::Disks(vec![
+                disk("/dev/vda", "A · 64 GB"),
+                disk("/dev/vdb", "B · 64 GB"),
+            ]),
+            no_auto,
+        );
+        assert!(
+            matches!(
+                d.phase,
+                Phase::Pick {
+                    chosen: Some(1),
+                    ..
+                }
+            ),
+            "{:?}",
+            d.phase
+        );
     }
 
     #[test]

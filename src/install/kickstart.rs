@@ -17,7 +17,6 @@ pub struct Keyboard {
     pub vc_keymap: String,
     pub x_layouts: String,
     pub x_variant: String,
-    pub x_options: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,9 +84,6 @@ pub fn kickstart(input: &KsInput) -> Result<String, KsError> {
     if !plain(&kb.x_variant) {
         return Err(KsError::BadField("x_variant"));
     }
-    if !plain(&kb.x_options) {
-        return Err(KsError::BadField("x_options"));
-    }
     if !lang_ok(&input.lang) {
         return Err(KsError::BadField("lang"));
     }
@@ -99,8 +95,8 @@ pub fn kickstart(input: &KsInput) -> Result<String, KsError> {
     if !kb.x_variant.is_empty() {
         keyboard.push_str(&format!(" --xvariant={}", kb.x_variant));
     }
-    // x_options is checked but not written: Anaconda rejects some xkb
-    // options (e.g. terminate:ctrl_alt_bksp) and fails the install.
+    // No xkb options: Anaconda rejects some (e.g. terminate:ctrl_alt_bksp)
+    // and fails the install, so they are not carried over.
 
     Ok(format!(
         "cmdline\n\
@@ -116,7 +112,7 @@ pub fn kickstart(input: &KsInput) -> Result<String, KsError> {
          rootpw --lock\n\
          firstboot --disable\n\
          selinux --enforcing\n\
-         %post\n\
+         %post --erroronfail\n\
          {POST_SCRIPT}\n\
          %end\n",
         lang = input.lang
@@ -134,7 +130,6 @@ mod tests {
                 vc_keymap: "us".into(),
                 x_layouts: "us".into(),
                 x_variant: String::new(),
-                x_options: String::new(),
             },
             lang: "en_US.UTF-8".into(),
         }
@@ -175,7 +170,7 @@ mod tests {
         let lines: Vec<&str> = ks.lines().collect();
         assert_eq!(lines[0], "cmdline");
         assert_eq!(lines[1], LIVE_PAYLOAD);
-        assert_eq!(lines[lines.len() - 3], "%post");
+        assert_eq!(lines[lines.len() - 3], "%post --erroronfail");
         assert_eq!(lines[lines.len() - 2], POST_SCRIPT);
         assert_eq!(lines[lines.len() - 1], "%end");
         assert!(ks.contains("\nkeyboard --vckeymap=us --xlayouts=us\n"));
@@ -184,11 +179,10 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_variant_when_set_and_options_never_emitted() {
+    fn keyboard_variant_when_set() {
         let mut i = input();
         i.keyboard.x_layouts = "us,de".into();
         i.keyboard.x_variant = "intl".into();
-        i.keyboard.x_options = "terminate:ctrl_alt_bksp".into();
         let ks = kickstart(&i).unwrap();
         assert!(ks.contains("\nkeyboard --vckeymap=us --xlayouts=us,de --xvariant=intl\n"));
         assert!(!ks.contains("xoptions"));
@@ -205,9 +199,6 @@ mod tests {
         assert!(kickstart(&i).is_err());
         let mut i = input();
         i.keyboard.x_variant = "a b".into();
-        assert!(kickstart(&i).is_err());
-        let mut i = input();
-        i.keyboard.x_options = "a'b".into();
         assert!(kickstart(&i).is_err());
         let mut i = input();
         i.lang = "en_US.UTF-8\n%post".into();

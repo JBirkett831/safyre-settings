@@ -65,6 +65,7 @@ pub fn parse_anaconda_line(line: &str, state: &mut ProgressState) -> Option<Prog
     let line = line.trim();
     if line.starts_with("An error occurred during reading the kickstart file")
         || line.starts_with("The exact error message is")
+        || line.starts_with("There was an error running the kickstart script")
     {
         return state.fail();
     }
@@ -105,6 +106,7 @@ mod tests {
     const OK: &str = include_str!("../../tests/fixtures/anaconda-ok.log");
     const EARLY: &str = include_str!("../../tests/fixtures/anaconda-fail-early.log");
     const LATE: &str = include_str!("../../tests/fixtures/anaconda-fail-late.log");
+    const POST: &str = include_str!("../../tests/fixtures/anaconda-fail-post.log");
 
     fn run(log: &str) -> Vec<Progress> {
         let mut st = ProgressState::default();
@@ -159,6 +161,14 @@ mod tests {
     #[test]
     fn failure_after_partitioning_reports_wrote_disk_true() {
         let all = run(LATE);
+        assert_eq!(all.last(), Some(&Progress::Failed { wrote_disk: true }));
+        assert!(!all.contains(&Progress::Done));
+    }
+
+    #[test]
+    fn failed_post_script_is_a_failure() {
+        // `%post --erroronfail` failing: Anaconda shows an error and waits.
+        let all = run(POST);
         assert_eq!(all.last(), Some(&Progress::Failed { wrote_disk: true }));
         assert!(!all.contains(&Progress::Done));
     }

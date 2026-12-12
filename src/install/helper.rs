@@ -331,7 +331,6 @@ pub fn live_settings(sys: &dyn Sys) -> (Keyboard, String) {
         vc_keymap: localectl_field(&status, "VC Keymap").to_string(),
         x_layouts: localectl_field(&status, "X11 Layout").to_string(),
         x_variant: localectl_field(&status, "X11 Variant").to_string(),
-        x_options: localectl_field(&status, "X11 Options").to_string(),
     };
     let from_conf = sys.read(Path::new("/etc/locale.conf")).ok().and_then(|t| {
         t.lines()
@@ -353,7 +352,6 @@ fn us() -> Keyboard {
         vc_keymap: "us".into(),
         x_layouts: "us".into(),
         x_variant: String::new(),
-        x_options: String::new(),
     }
 }
 
@@ -1110,6 +1108,56 @@ mod tests {
     }
 
     #[test]
+    fn failed_post_script_fails_the_install() {
+        // Anaconda waits on its error screen (stdin is /dev/null) or exits
+        // nonzero; either way the install failed after the disk was written.
+        for env in [
+            [("FAKE_HANG", "180"), ("FAKE_EXIT", "1")],
+            [("FAKE_HANG", "0"), ("FAKE_EXIT", "1")],
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let log = fixture("anaconda-fail-post.log");
+            let mut st = state(tmp.path(), &[("FAKE_LOG", &log), env[0], env[1]]);
+            let sys = sys_with(SIZES);
+            let began = Instant::now();
+            let start = Request::Start {
+                disk: "/dev/vdb".into(),
+            };
+            assert_eq!(handle(start, &mut st, &sys), Reply::Started);
+            assert_eq!(
+                wait_for(&mut st, &sys, finished),
+                Reply::Status(Progress::Failed { wrote_disk: true })
+            );
+            settled(&st);
+            assert!(began.elapsed() < Duration::from_secs(15));
+        }
+    }
+
+    #[test]
+    fn a_failed_install_can_be_started_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = fixture("anaconda-fail-late.log");
+        let mut st = state(tmp.path(), &[("FAKE_LOG", &log), ("FAKE_EXIT", "1")]);
+        let sys = sys_with(SIZES);
+        let start = || Request::Start {
+            disk: "/dev/vdb".into(),
+        };
+        assert_eq!(handle(start(), &mut st, &sys), Reply::Started);
+        assert_eq!(
+            wait_for(&mut st, &sys, finished),
+            Reply::Status(Progress::Failed { wrote_disk: true })
+        );
+        settled(&st);
+        assert!(matches!(handle(Request::List, &mut st, &sys), Reply::Disks(d) if !d.is_empty()));
+        assert_eq!(handle(start(), &mut st, &sys), Reply::Started);
+        assert_eq!(
+            wait_for(&mut st, &sys, finished),
+            Reply::Status(Progress::Failed { wrote_disk: true })
+        );
+        settled(&st);
+    }
+
+    #[test]
     fn exit_status_decides() {
         for (log, code, want) in [
             // Said it was done but failed after: failed.
@@ -1361,7 +1409,6 @@ mod tests {
             vc_keymap: "us\n%post".into(),
             x_layouts: "us".into(),
             x_variant: String::new(),
-            x_options: String::new(),
         };
         let ks = kickstart_for("/dev/vda", bad, "C.UTF-8".into()).unwrap();
         assert!(ks.contains("\nlang en_US.UTF-8\n"));
@@ -1395,6 +1442,21 @@ mod tests {
         assert_eq!(lang, "C.UTF-8");
         sys.file("/etc/locale.conf", "LANG=fr_FR.UTF-8\n");
         assert_eq!(live_settings(&sys).1, "fr_FR.UTF-8");
+    }
+
+    #[test]
+    fn odd_live_xkb_options_keep_the_layout() {
+        let sys = FakeSys::new();
+        sys.answer(
+            "localectl status --no-pager",
+            "       VC Keymap: de\n      X11 Layout: de\n     X11 Options: grp:alt shift'x\n",
+        );
+        let (kb, _) = live_settings(&sys);
+        let ks = kickstart_for("/dev/vda", kb, "de_DE.UTF-8".into()).unwrap();
+        assert!(
+            ks.contains("\nkeyboard --vckeymap=de --xlayouts=de\n"),
+            "{ks}"
+        );
     }
 
     #[test]
