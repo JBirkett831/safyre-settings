@@ -227,7 +227,14 @@ fn save_claimed(cfg: &Config, progress: Progress, wrote_disk: bool, running: boo
     write_state(cfg, progress, wrote_disk, running, true);
 }
 
+/// Once a try has written to the disk, the state says so for the rest
+/// of the boot (`/run` is emptied only by a restart).
 fn write_state(cfg: &Config, progress: Progress, wrote_disk: bool, running: bool, claimed: bool) {
+    let wrote_disk = wrote_disk || load(cfg).is_some_and(|s| s.wrote_disk);
+    let progress = match progress {
+        Progress::Failed { .. } => Progress::Failed { wrote_disk },
+        p => p,
+    };
     let s = Saved {
         progress,
         wrote_disk,
@@ -481,6 +488,13 @@ fn prepare(cfg: &Config, sys: &dyn Sys, disk: &str) -> Result<(), Reply> {
             || s.progress == Progress::Done)
     {
         return Err(Reply::Busy);
+    }
+    // A try that wrote to the disk leaves mounts and installer state
+    // behind: only a restart makes another one possible.
+    if load(cfg).is_some_and(|s| s.wrote_disk) {
+        return Err(Reply::Error(
+            "Restart before installing again: the disk was changed.".into(),
+        ));
     }
     // Is it still there, and still not the one we run from?
     let disks = disks_now(sys, cfg).map_err(Reply::Error)?;
@@ -1109,8 +1123,9 @@ mod tests {
 
     #[test]
     fn failed_post_script_fails_the_install() {
-        // Anaconda waits on its error screen (stdin is /dev/null) or exits
-        // nonzero; either way the install failed after the disk was written.
+        // The real output of a failed `%post --erroronfail` (a live-boot VM
+        // run); whether Anaconda lingers or exits at once, the install
+        // failed after the disk was written.
         for env in [
             [("FAKE_HANG", "180"), ("FAKE_EXIT", "1")],
             [("FAKE_HANG", "0"), ("FAKE_EXIT", "1")],
@@ -1135,8 +1150,9 @@ mod tests {
 
     #[test]
     fn a_failed_install_can_be_started_again() {
+        // Failed before the disk was touched: a second try may run.
         let tmp = tempfile::tempdir().unwrap();
-        let log = fixture("anaconda-fail-late.log");
+        let log = fixture("anaconda-fail-early.log");
         let mut st = state(tmp.path(), &[("FAKE_LOG", &log), ("FAKE_EXIT", "1")]);
         let sys = sys_with(SIZES);
         let start = || Request::Start {
@@ -1145,16 +1161,136 @@ mod tests {
         assert_eq!(handle(start(), &mut st, &sys), Reply::Started);
         assert_eq!(
             wait_for(&mut st, &sys, finished),
-            Reply::Status(Progress::Failed { wrote_disk: true })
+            Reply::Status(Progress::Failed { wrote_disk: false })
         );
         settled(&st);
         assert!(matches!(handle(Request::List, &mut st, &sys), Reply::Disks(d) if !d.is_empty()));
         assert_eq!(handle(start(), &mut st, &sys), Reply::Started);
         assert_eq!(
             wait_for(&mut st, &sys, finished),
-            Reply::Status(Progress::Failed { wrote_disk: true })
+            Reply::Status(Progress::Failed { wrote_disk: false })
         );
         settled(&st);
+    }
+
+    /// Run one install to its failure; returns its status.
+    fn fail_once(st: &mut HelperState, sys: &FakeSys, log: &str) -> Reply {
+        st.cfg.env.push(("FAKE_LOG".into(), log.into()));
+        st.cfg.env.push(("FAKE_EXIT".into(), "1".into()));
+        let r = handle(
+            Request::Start {
+                disk: "/dev/vdb".into(),
+            },
+            st,
+            sys,
+        );
+        assert_eq!(r, Reply::Started);
+        let r = wait_for(st, sys, finished);
+        settled(st);
+        r
+    }
+
+    #[test]
+    fn start_refused_after_written_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut st = state(tmp.path(), &[]);
+        let sys = sys_with(SIZES);
+        assert_eq!(
+            fail_once(&mut st, &sys, &fixture("anaconda-fail-late.log")),
+            Reply::Status(Progress::Failed { wrote_disk: true })
+        );
+        let r = handle(
+            Request::Start {
+                disk: "/dev/vdb".into(),
+            },
+            &mut st,
+            &sys,
+        );
+        assert!(matches!(r, Reply::Error(_)), "{r:?}");
+        assert!(!st.cfg.ks_path().exists());
+        assert_eq!(
+            handle(Request::Status, &mut st, &sys),
+            Reply::Status(Progress::Failed { wrote_disk: true })
+        );
+        // Nothing was run: the supervisor finds no start to take.
+        assert_eq!(supervise(&st.cfg), None);
+        // Restart is still allowed.
+        sys.answer("systemctl reboot", "");
+        assert_eq!(handle(Request::Restart, &mut st, &sys), Reply::Started);
+    }
+
+    #[test]
+    fn written_flag_survives_helper_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut st = state(tmp.path(), &[]);
+        let sys = sys_with(SIZES);
+        assert_eq!(
+            fail_once(&mut st, &sys, &fixture("anaconda-fail-post.log")),
+            Reply::Status(Progress::Failed { wrote_disk: true })
+        );
+        // A reopened drop starts a new helper on the same state folder.
+        let mut again = HelperState {
+            cfg: st.cfg.clone(),
+        };
+        assert_eq!(
+            handle(Request::Status, &mut again, &sys),
+            Reply::Status(Progress::Failed { wrote_disk: true })
+        );
+        let r = handle(
+            Request::Start {
+                disk: "/dev/vdb".into(),
+            },
+            &mut again,
+            &sys,
+        );
+        assert!(matches!(r, Reply::Error(_)), "{r:?}");
+        // Whatever is written later in this boot, the flag stays set.
+        save(
+            &again.cfg,
+            Progress::Failed { wrote_disk: false },
+            false,
+            false,
+        );
+        assert!(load(&again.cfg).unwrap().wrote_disk);
+        assert_eq!(
+            handle(Request::Status, &mut again, &sys),
+            Reply::Status(Progress::Failed { wrote_disk: true })
+        );
+    }
+
+    #[test]
+    fn failure_text_honest_after_second_attempt() {
+        // First try fails untouched; the second fails in the storage step,
+        // having rewritten the partition table without printing
+        // "Creating disklabel on" (seen in a real live boot).
+        let tmp = tempfile::tempdir().unwrap();
+        let mut st = state(tmp.path(), &[]);
+        let sys = sys_with(SIZES);
+        assert_eq!(
+            fail_once(&mut st, &sys, &fixture("anaconda-fail-early.log")),
+            Reply::Status(Progress::Failed { wrote_disk: false })
+        );
+        let second = tmp.path().join("second.log");
+        fs::write(
+            &second,
+            "Configuring storage\n\
+             The exact error message is: \n\
+             Partition(s) 3 on /dev/vda have been written, but we have been unable to inform the kernel of the change, probably because it/they are in use.\n",
+        )
+        .unwrap();
+        assert_eq!(
+            fail_once(&mut st, &sys, second.to_str().unwrap()),
+            Reply::Status(Progress::Failed { wrote_disk: true })
+        );
+        // And no third try in this boot.
+        let r = handle(
+            Request::Start {
+                disk: "/dev/vdb".into(),
+            },
+            &mut st,
+            &sys,
+        );
+        assert!(matches!(r, Reply::Error(_)), "{r:?}");
     }
 
     #[test]
@@ -1179,10 +1315,10 @@ mod tests {
             prepared(&st.cfg);
             assert_eq!(supervise(&st.cfg), Some(want), "{log} {code}");
         }
-        // Early-fail log cut before its failure lines, exit 0: still failed.
+        // Log cut before the storage step, exit 0: still failed.
         let tmp = tempfile::tempdir().unwrap();
         let cut = tmp.path().join("cut.log");
-        fs::write(&cut, "Configuring storage\n").unwrap();
+        fs::write(&cut, "Checking storage configuration...\n").unwrap();
         let st = state(tmp.path(), &[("FAKE_LOG", cut.to_str().unwrap())]);
         prepared(&st.cfg);
         assert_eq!(
@@ -1350,7 +1486,25 @@ mod tests {
             handle(Request::Status, &mut st, &sys),
             Reply::Status(Progress::Failed { wrote_disk: true })
         );
-        // A failed install may be tried again.
+        // It had written to the disk: no second try in this boot.
+        let r = handle(
+            Request::Start {
+                disk: "/dev/vdb".into(),
+            },
+            &mut st,
+            &sys,
+        );
+        assert!(matches!(r, Reply::Error(_)), "{r:?}");
+        // One that had not may be tried again.
+        let s = Saved {
+            wrote_disk: false,
+            ..s
+        };
+        fs::write(st.cfg.state_path(), serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(
+            handle(Request::Status, &mut st, &sys),
+            Reply::Status(Progress::Failed { wrote_disk: false })
+        );
         let log = fixture("anaconda-ok.log");
         st.cfg.env.push(("FAKE_LOG".into(), log));
         assert_eq!(

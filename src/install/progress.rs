@@ -9,7 +9,8 @@ pub enum Progress {
         percent: u8,
     },
     Done,
-    /// `wrote_disk`: a partition table had been written before it failed.
+    /// `wrote_disk`: the disk may have been changed before it failed (it
+    /// had reached the storage step, in this or an earlier try this boot).
     Failed {
         wrote_disk: bool,
     },
@@ -32,7 +33,7 @@ impl ProgressState {
         }))
     }
 
-    /// A partition table has been written: the disk is no longer as it was.
+    /// The storage step has begun: the disk may no longer be as it was.
     pub fn wrote_disk(&self) -> bool {
         self.wrote_disk
     }
@@ -80,7 +81,9 @@ pub fn parse_anaconda_line(line: &str, state: &mut ProgressState) -> Option<Prog
     {
         return state.step(15 + (n.min(100) * 70 / 100) as u8);
     }
-    if line.starts_with("Creating disklabel on") {
+    // From the first storage step on, the disk may have been changed
+    // (partitions can be written before "Creating disklabel on" shows).
+    if line == "Configuring storage" || line.starts_with("Creating disklabel on") {
         state.wrote_disk = true;
     }
     let percent = match line {
@@ -167,7 +170,7 @@ mod tests {
 
     #[test]
     fn failed_post_script_is_a_failure() {
-        // `%post --erroronfail` failing: Anaconda shows an error and waits.
+        // `%post --erroronfail` failing, as Anaconda really printed it.
         let all = run(POST);
         assert_eq!(all.last(), Some(&Progress::Failed { wrote_disk: true }));
         assert!(!all.contains(&Progress::Done));
@@ -213,18 +216,40 @@ mod tests {
     }
 
     #[test]
-    fn disk_is_written_at_disklabel_line() {
+    fn disk_is_written_from_the_first_storage_step() {
+        // Anaconda may write partitions in "Configuring storage" before it
+        // ever prints "Creating disklabel on" (a retry on a used disk did).
         let mut st = ProgressState::default();
-        parse_anaconda_line("Configuring storage", &mut st);
+        parse_anaconda_line("Checking storage configuration...", &mut st);
         assert_eq!(
             parse_anaconda_line("The exact error message is:", &mut st),
             Some(Progress::Failed { wrote_disk: false })
+        );
+        let mut st = ProgressState::default();
+        parse_anaconda_line("Configuring storage", &mut st);
+        assert!(st.wrote_disk());
+        assert_eq!(
+            parse_anaconda_line("The exact error message is:", &mut st),
+            Some(Progress::Failed { wrote_disk: true })
         );
         let mut st = ProgressState::default();
         parse_anaconda_line("Creating disklabel on /dev/vda", &mut st);
         assert_eq!(
             parse_anaconda_line("The exact error message is:", &mut st),
             Some(Progress::Failed { wrote_disk: true })
+        );
+    }
+
+    #[test]
+    fn partitions_written_in_storage_step_is_not_untouched() {
+        // The real fifth attempt in one live boot (mac-final/forcepost).
+        let log = "Progress\n\nSetting up the installation environment\n.\nConfiguring storage\n\
+                   Running in cmdline mode, no interactive debugging allowed.\n\
+                   The exact error message is: \n\n\
+                   Partition(s) 3 on /dev/vda have been written, but we have been unable to inform the kernel of the change, probably because it/they are in use.\n";
+        assert_eq!(
+            run(log).last(),
+            Some(&Progress::Failed { wrote_disk: true })
         );
     }
 }

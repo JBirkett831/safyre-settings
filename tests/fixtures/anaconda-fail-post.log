@@ -1,16 +1,16 @@
 Starting installer, one moment...
 terminal size detection failed, using default width
-anaconda 45.30-1.fc45 for anaconda bluesky (pre-release) started.
+anaconda 45.30-1.fc45 for Safyre OS 45 started.
  * installation log files are stored in /tmp during the installation
  * shell is available on TTY2 and in second TMUX pane (ctrl+b, then press 2)
  * if the graphical installation interface fails to start, try again with the
    inst.text boot option to start text installation
  * when reporting a bug add logs from /tmp as separate text/plain attachments
-08:08:28 Not asking for remote desktop session because of an automated install
-08:08:28 Not asking for RDP mode because we don't have a network
-08:08:28 Not asking for remote desktop because we don't have grdctl
-Starting automated install...Saving storage configuration...
-.Checking storage configuration...
+13:33:34 Not asking for remote desktop session because of an automated install
+13:33:34 Not asking for RDP mode because we don't have a network
+13:33:34 Not asking for remote desktop because we don't have grdctl
+Starting automated install.Saving storage configuration...
+Checking storage configuration...
 
 
 
@@ -72,13 +72,18 @@ Installing software 21%
 Installing software 22%
 Installing software 23%
 Installing software 24%
-Installing software 25%
 Installing software 26%
 Installing software 27%
 Installing software 28%
 Installing software 29%
 Installing software 30%
 Installing software 31%
+Installing software 32%
+Installing software 33%
+Installing software 34%
+Installing software 35%
+Installing software 36%
+Installing software 37%
 Installing software 38%
 Installing software 39%
 Installing software 40%
@@ -89,8 +94,7 @@ Installing software 44%
 Installing software 45%
 Installing software 46%
 Installing software 47%
-Installing software 48%
-Installing software 49%
+Installing software 52%
 Installing software 53%
 Installing software 54%
 Installing software 55%
@@ -110,8 +114,6 @@ Installing software 68%
 Installing software 69%
 Installing software 70%
 Installing software 71%
-Installing software 72%
-Installing software 73%
 Installing software 74%
 Installing software 75%
 Installing software 76%
@@ -131,6 +133,11 @@ Installing software 89%
 Installing software 90%
 Installing software 91%
 Installing software 92%
+Installing software 93%
+Installing software 94%
+Installing software 95%
+Installing software 96%
+Installing software 97%
 .
 Configuring storage
 .
@@ -150,17 +157,58 @@ Configuring addons
 .
 Generating initramfs
 ....
-Storing configuration files and kickstarts
-.
 Running post-installation scripts
-.
-================================================================================
-================================================================================
-Error
+Authorization required, but no authorization protocol specified
 
-There was an error running the kickstart script at line 14.  This is a fatal
-error and installation will be aborted.  The details of this error are:
+Authorization required, but no authorization protocol specified
 
-safyre-install-post: dnf remove failed
+Authorization required, but no authorization protocol specified
 
-Press ENTER to exit: 
+
+Running in cmdline mode, no interactive debugging allowed.
+The exact error message is: 
+
+Message recipient disconnected from message bus without replying.
+
+The installer will now terminate.
+Exception ignored in atexit callback <function exitHandler at 0xffff852a7320>:
+Traceback (most recent call last):
+  File "/usr/lib64/python3.15/site-packages/pyanaconda/exception.py", line 163, in handleException
+    raise RuntimeError()
+RuntimeError
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/usr/bin/anaconda", line 43, in exitHandler
+    runtime_proxy.Exit()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.15/site-packages/dasbus/client/handler.py", line 450, in _call_method
+    return self._get_method_reply(
+           ~~~~~~~~~~~~~~~~~~~~~~^
+        self._client.sync_call,
+        ^^^^^^^^^^^^^^^^^^^^^^^
+        *args,
+        ^^^^^^
+        **kwargs,
+        ^^^^^^^^^
+    )
+    ^
+  File "/usr/lib/python3.15/site-packages/dasbus/client/handler.py", line 483, in _get_method_reply
+    return self._handle_method_error(error)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/usr/lib/python3.15/site-packages/dasbus/client/handler.py", line 518, in _handle_method_error
+    raise error
+  File "/usr/lib/python3.15/site-packages/dasbus/client/handler.py", line 480, in _get_method_reply
+    result = call(*args, **kwargs)
+  File "/usr/lib/python3.15/site-packages/dasbus/client/handler.py", line 57, in sync_call
+    return connection.call_sync(
+           ~~~~~~~~~~~~~~~~~~~~^
+        service_name,
+        ^^^^^^^^^^^^^
+    ...<7 lines>...
+        None
+        ^^^^
+    )
+    ^
+gi.repository.GLib.GError: g-io-error-quark: The connection is closed (18)

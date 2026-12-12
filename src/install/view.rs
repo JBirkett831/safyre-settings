@@ -142,7 +142,7 @@ impl InstallDrop {
                 };
                 None
             }
-            Reply::Started if self.phase == Phase::Done => {
+            Reply::Started if matches!(self.phase, Phase::Done | Phase::Failed { .. }) => {
                 self.restart_due = false;
                 None
             }
@@ -211,10 +211,13 @@ impl InstallDrop {
                 self.phase = Phase::Installing { percent: 0 };
                 Some(Action::Send(Request::Start { disk }))
             }
-            (Phase::Done, Target::Button(B_RESTART)) => Some(Action::Send(Request::Restart)),
+            (Phase::Done | Phase::Failed { wrote_disk: true }, Target::Button(B_RESTART)) => {
+                Some(Action::Send(Request::Restart))
+            }
             (Phase::Failed { .. }, Target::Button(B_DETAILS)) => Some(Action::OpenLogs),
             // Back to the disks (the helper refuses while one still runs).
-            (Phase::Failed { .. }, Target::Button(B_TRY_AGAIN)) => {
+            // Only when the disk was untouched: otherwise only a restart helps.
+            (Phase::Failed { wrote_disk: false }, Target::Button(B_TRY_AGAIN)) => {
                 self.note = None;
                 self.phase = Phase::Waiting;
                 Some(Action::Send(Request::List))
@@ -357,7 +360,11 @@ impl InstallDrop {
                     );
                 }
                 let ty = cy - 0.06 * r;
-                button(&mut scene, cx, ty, TRY_AGAIN, B_TRY_AGAIN, true);
+                if *wrote_disk {
+                    button(&mut scene, cx, ty, RESTART, B_RESTART, true);
+                } else {
+                    button(&mut scene, cx, ty, TRY_AGAIN, B_TRY_AGAIN, true);
+                }
                 // The Details bead: opens the logs in Files.
                 let by = ty + 62.0;
                 scene.items.push(Item::Drop {
@@ -659,12 +666,13 @@ mod tests {
         let (x, y) = spot(&s, Target::Button(B_INSTALL));
         d.click(hit(&s, x, y));
         d.reply(
-            Reply::Status(Progress::Failed { wrote_disk: true }),
+            Reply::Status(Progress::Failed { wrote_disk: false }),
             no_auto,
         );
         d.reply(Reply::Error("Something went wrong.".into()), no_auto);
         let s = scene(&d);
         assert!(texts(&s).contains(&TRY_AGAIN.to_string()));
+        assert!(!texts(&s).contains(&RESTART.to_string()));
         let (x, y) = spot(&s, Target::Button(B_TRY_AGAIN));
         assert_eq!(d.click(hit(&s, x, y)), Some(Action::Send(Request::List)));
         assert_eq!(d.phase, Phase::Waiting);
@@ -687,6 +695,30 @@ mod tests {
             "{:?}",
             d.phase
         );
+    }
+
+    #[test]
+    fn try_again_hidden_after_disk_written() {
+        // A failed install that wrote to the disk can only be retried after
+        // a restart (the crashed installer leaves mounts and state behind).
+        let mut d = InstallDrop::new();
+        d.reply(
+            Reply::Status(Progress::Failed { wrote_disk: true }),
+            no_auto,
+        );
+        let s = scene(&d);
+        let t = texts(&s);
+        assert!(!t.contains(&TRY_AGAIN.to_string()), "{t:?}");
+        assert!(!s.targets.iter().any(|t| t.1 == Target::Button(B_TRY_AGAIN)));
+        assert!(t.contains(&RESTART.to_string()), "{t:?}");
+        assert!(t.contains(&DETAILS.to_string()));
+        assert_eq!(d.click(Target::Button(B_TRY_AGAIN)), None);
+        let (x, y) = spot(&s, Target::Button(B_RESTART));
+        assert_eq!(d.click(hit(&s, x, y)), Some(Action::Send(Request::Restart)));
+        // Restart's answer leaves it as it is.
+        d.reply(Reply::Started, no_auto);
+        assert_eq!(d.phase, Phase::Failed { wrote_disk: true });
+        assert!(!d.polling());
     }
 
     #[test]
