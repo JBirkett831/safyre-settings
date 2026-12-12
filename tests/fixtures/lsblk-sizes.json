@@ -1,0 +1,8 @@
+{
+   "blockdevices": [
+      {"name":"vda","path":"/dev/vda","type":"disk","size":19999999999,"model":"QEMU HARDDISK   ","vendor":"QEMU    ","rm":false,"ro":false,"tran":null,"pkname":null,"mountpoints":[null]},
+      {"name":"vdb","path":"/dev/vdb","type":"disk","size":20000000000,"model":"QEMU HARDDISK   ","vendor":"QEMU    ","rm":false,"ro":false,"tran":null,"pkname":null,"mountpoints":[null]},
+      {"name":"vdc","path":"/dev/vdc","type":"disk","size":"128035676160","model":null,"vendor":null,"rm":"0","ro":"0","tran":null,"pkname":null,"mountpoints":[null]},
+      {"name":"vdd","path":"/dev/vdd","type":"disk","size":64000000000,"model":"QEMU HARDDISK   ","vendor":"QEMU    ","rm":false,"ro":true,"tran":null,"pkname":null,"mountpoints":[null]}
+   ]
+}

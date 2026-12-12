@@ -1,0 +1,62 @@
+Starting installer, one moment...
+terminal size detection failed, using default width
+anaconda 45.30-1.fc45 for anaconda bluesky (pre-release) started.
+ * installation log files are stored in /tmp during the installation
+ * shell is available on TTY2 and in second TMUX pane (ctrl+b, then press 2)
+ * if the graphical installation interface fails to start, try again with the
+   inst.text boot option to start text installation
+ * when reporting a bug add logs from /tmp as separate text/plain attachments
+08:22:02 Not asking for remote desktop session because of an automated install
+08:22:02 Not asking for RDP mode because we don't have a network
+08:22:02 Not asking for remote desktop because we don't have grdctl
+Starting automated install....Saving storage configuration...
+Checking storage configuration...
+.
+
+
+================================================================================
+================================================================================
+Installation
+
+1) [x] Language settings                 2) [x] Time settings
+       (English (United States))                (UTC timezone)
+3) [x] Installation Destination          4) [ ] Network configuration
+       (Automatic partitioning                  (No network devices available)
+       selected)
+5) [ ] User creation
+       (No user will be created)
+
+================================================================================
+================================================================================
+Progress
+
+Setting up the installation environment
+.
+Configuring storage
+Creating disklabel on /dev/vda
+Creating ext4 on /dev/vda2
+Creating btrfs on /dev/vda3
+Creating btrfs on /dev/vda3
+Creating btrfs on /dev/vda3
+Creating efi on /dev/vda1
+.
+Running pre-installation scripts
+.
+Running pre-installation tasks
+.
+Installing the software
+Synchronizing writes to disk
+Installing software...
+Authorization required, but no authorization protocol specified
+
+Authorization required, but no authorization protocol specified
+
+Authorization required, but no authorization protocol specified
+
+
+Running in cmdline mode, no interactive debugging allowed.
+The exact error message is: 
+
+Failed to install image: [Errno 2] No such file or directory: 'rsync'.
+
+The installer will now terminate.

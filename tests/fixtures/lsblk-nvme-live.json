@@ -1,0 +1,13 @@
+{
+   "blockdevices": [
+      {"name":"loop0","path":"/dev/loop0","type":"loop","size":2013265920,"model":null,"vendor":null,"rm":false,"ro":true,"tran":null,"pkname":null,"mountpoints":["/run/initramfs/live"]},
+      {"name":"sr0","path":"/dev/sr0","type":"rom","size":1073741312,"model":"QEMU DVD-ROM    ","vendor":"QEMU    ","rm":true,"ro":false,"tran":"sata","pkname":null,"mountpoints":[null]},
+      {"name":"zram0","path":"/dev/zram0","type":"disk","size":8589934592,"model":null,"vendor":null,"rm":false,"ro":false,"tran":null,"pkname":null,"mountpoints":["[SWAP]"]},
+      {"name":"nvme0n1","path":"/dev/nvme0n1","type":"disk","size":500277792768,"model":"APPLE SSD AP0512Q               ","vendor":null,"rm":false,"ro":false,"tran":"nvme","pkname":null,"mountpoints":[null],
+         "children": [
+            {"name":"nvme0n1p1","path":"/dev/nvme0n1p1","type":"part","size":314572800,"model":null,"vendor":null,"rm":false,"ro":false,"tran":null,"pkname":"nvme0n1","mountpoints":[null]},
+            {"name":"nvme0n1p2","path":"/dev/nvme0n1p2","type":"part","size":499963174912,"model":null,"vendor":null,"rm":false,"ro":false,"tran":null,"pkname":"nvme0n1","mountpoints":[null]}
+         ]
+      }
+   ]
+}

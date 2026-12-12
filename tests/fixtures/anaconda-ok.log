@@ -1,0 +1,160 @@
+Starting installer, one moment...
+terminal size detection failed, using default width
+anaconda 45.30-1.fc45 for anaconda bluesky (pre-release) started.
+ * installation log files are stored in /tmp during the installation
+ * shell is available on TTY2 and in second TMUX pane (ctrl+b, then press 2)
+ * if the graphical installation interface fails to start, try again with the
+   inst.text boot option to start text installation
+ * when reporting a bug add logs from /tmp as separate text/plain attachments
+08:08:28 Not asking for remote desktop session because of an automated install
+08:08:28 Not asking for RDP mode because we don't have a network
+08:08:28 Not asking for remote desktop because we don't have grdctl
+Starting automated install...Saving storage configuration...
+.Checking storage configuration...
+
+
+
+================================================================================
+================================================================================
+Installation
+
+1) [x] Language settings                 2) [x] Time settings
+       (English (United States))                (UTC timezone)
+3) [x] Installation Destination          4) [ ] Network configuration
+       (Automatic partitioning                  (No network devices available)
+       selected)
+5) [ ] User creation
+       (No user will be created)
+
+================================================================================
+================================================================================
+Progress
+
+Setting up the installation environment
+.
+Configuring storage
+Creating disklabel on /dev/vda
+Creating ext4 on /dev/vda2
+Creating btrfs on /dev/vda3
+Creating btrfs on /dev/vda3
+Creating btrfs on /dev/vda3
+Creating efi on /dev/vda1
+.
+Running pre-installation scripts
+.
+Running pre-installation tasks
+.
+Installing the software
+Synchronizing writes to disk
+Installing software...
+Installing software 0%
+Installing software 1%
+Installing software 2%
+Installing software 3%
+Installing software 4%
+Installing software 5%
+Installing software 6%
+Installing software 7%
+Installing software 8%
+Installing software 9%
+Installing software 10%
+Installing software 11%
+Installing software 12%
+Installing software 13%
+Installing software 14%
+Installing software 15%
+Installing software 16%
+Installing software 17%
+Installing software 18%
+Installing software 19%
+Installing software 20%
+Installing software 21%
+Installing software 22%
+Installing software 23%
+Installing software 24%
+Installing software 25%
+Installing software 26%
+Installing software 27%
+Installing software 28%
+Installing software 29%
+Installing software 30%
+Installing software 31%
+Installing software 38%
+Installing software 39%
+Installing software 40%
+Installing software 41%
+Installing software 42%
+Installing software 43%
+Installing software 44%
+Installing software 45%
+Installing software 46%
+Installing software 47%
+Installing software 48%
+Installing software 49%
+Installing software 53%
+Installing software 54%
+Installing software 55%
+Installing software 56%
+Installing software 57%
+Installing software 58%
+Installing software 59%
+Installing software 60%
+Installing software 61%
+Installing software 62%
+Installing software 63%
+Installing software 64%
+Installing software 65%
+Installing software 66%
+Installing software 67%
+Installing software 68%
+Installing software 69%
+Installing software 70%
+Installing software 71%
+Installing software 72%
+Installing software 73%
+Installing software 74%
+Installing software 75%
+Installing software 76%
+Installing software 77%
+Installing software 78%
+Installing software 79%
+Installing software 80%
+Installing software 81%
+Installing software 82%
+Installing software 83%
+Installing software 84%
+Installing software 85%
+Installing software 86%
+Installing software 87%
+Installing software 88%
+Installing software 89%
+Installing software 90%
+Installing software 91%
+Installing software 92%
+.
+Configuring storage
+.
+Installing boot loader
+.
+Performing post-installation setup tasks
+.
+Importing certificates
+.
+Configuring installed system
+.
+Writing network configuration
+.
+Creating users
+.
+Configuring addons
+.
+Generating initramfs
+....
+Storing configuration files and kickstarts
+.
+Running post-installation scripts
+.
+Finalizing installation
+.
+Complete!
+Installation complete. Press ENTER to quit: 

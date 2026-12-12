@@ -1,0 +1,15 @@
+{
+   "blockdevices": [
+      {"name":"sda","path":"/dev/sda","type":"disk","size":32010928128,"model":"Ultra Fit       ","vendor":"SanDisk ","rm":true,"ro":false,"tran":"usb","pkname":null,"mountpoints":[null],
+         "children": [
+            {"name":"sda1","path":"/dev/sda1","type":"part","size":2147483648,"model":null,"vendor":null,"rm":true,"ro":false,"tran":null,"pkname":"sda","mountpoints":["/run/initramfs/live"]},
+            {"name":"sda2","path":"/dev/sda2","type":"part","size":10485760,"model":null,"vendor":null,"rm":true,"ro":false,"tran":null,"pkname":"sda","mountpoints":[null]}
+         ]
+      },
+      {"name":"sdb","path":"/dev/sdb","type":"disk","size":256060514304,"model":"Samsung SSD 860 ","vendor":"ATA     ","rm":false,"ro":false,"tran":"sata","pkname":null,"mountpoints":[null],
+         "children": [
+            {"name":"sdb1","path":"/dev/sdb1","type":"part","size":629145600,"model":null,"vendor":null,"rm":false,"ro":false,"tran":null,"pkname":"sdb","mountpoints":["/boot/efi"]}
+         ]
+      }
+   ]
+}

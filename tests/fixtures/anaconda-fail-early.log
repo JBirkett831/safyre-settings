@@ -1,0 +1,13 @@
+Starting installer, one moment...
+terminal size detection failed, using default width
+anaconda 45.30-1.fc45 for anaconda bluesky (pre-release) started.
+ * installation log files are stored in /tmp during the installation
+ * shell is available on TTY2 and in second TMUX pane (ctrl+b, then press 2)
+ * if the graphical installation interface fails to start, try again with the
+   inst.text boot option to start text installation
+ * when reporting a bug add logs from /tmp as separate text/plain attachments
+
+An error occurred during reading the kickstart file:
+Disk "vdz" given in clearpart command does not exist.
+
+The installer will now terminate.
