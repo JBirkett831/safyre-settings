@@ -173,7 +173,7 @@ impl Page for Look {
         v.push(heading("Wallpaper"));
         let cur = self.wallpaper();
         v.push(
-            row(NONE, "No picture", "just a colour")
+            row(NONE, "No picture", "just a color")
                 .clickable()
                 .chosen(cur.is_empty()),
         );
@@ -201,7 +201,7 @@ impl Page for Look {
                 "Put pictures (PNG or JPEG) in your Pictures folder to see them here.",
             ));
         }
-        v.push(heading("Background colour"));
+        v.push(heading("Background color"));
         let bg = s
             .str(&["look", "background"])
             .unwrap_or(DEFAULT_BACKGROUND)
@@ -211,7 +211,7 @@ impl Page for Look {
             colours: COLOURS.iter().filter_map(|c| parse_colour(c)).collect(),
             chosen: COLOURS.iter().position(|c| *c == bg),
         });
-        v.push(field(CODE, "Colour code", self.code.clone().unwrap_or(bg)).hint("#rrggbb"));
+        v.push(field(CODE, "Color code", self.code.clone().unwrap_or(bg)).hint("#rrggbb"));
         v.push(heading("Apps"));
         match &self.gnome {
             Some(Ok(g)) => {
@@ -269,7 +269,7 @@ impl Page for Look {
                     vec![self.local.set(&["look", "background"], hex(c))]
                 }
                 None => {
-                    self.status = Some("Write a colour like #fbfbfa.".into());
+                    self.status = Some("Write a color like #fbfbfa.".into());
                     vec![]
                 }
             },
@@ -330,7 +330,7 @@ impl Page for Look {
     fn words(&self) -> &'static [&'static str] {
         &[
             "Wallpaper",
-            "Background colour",
+            "Background color",
             "Dark mode",
             "Light mode",
             "Text size",
@@ -416,7 +416,7 @@ mod tests {
                 .contains("#3a3a38")
         );
         send(&mut p, Event::Submit(CODE, "blue".into()), &sys, &cx);
-        assert_eq!(p.status.as_deref(), Some("Write a colour like #fbfbfa."));
+        assert_eq!(p.status.as_deref(), Some("Write a color like #fbfbfa."));
         send(&mut p, Event::Submit(CODE, "#FF8800".into()), &sys, &cx);
         assert!(
             sys.read_file(sys.settings_path())
