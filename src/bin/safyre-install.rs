@@ -315,7 +315,8 @@ impl ApplicationHandler<Ev> for App {
             self.next_poll = Some(Instant::now() + POLL);
             // A helper that went away mid-install is started again (the
             // live system's polkit rule asks no password).
-            self.send(Request::Status);
+            let req = self.drop.poll_request();
+            self.send(req);
         }
         if self.scene.animating {
             self.redraw();

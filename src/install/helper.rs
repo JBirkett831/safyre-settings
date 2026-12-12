@@ -203,6 +203,9 @@ struct Saved {
     running: bool,
     /// Unix seconds of this write.
     at: u64,
+    /// A supervisor has taken this start (it is never taken twice).
+    #[serde(default)]
+    claimed: bool,
 }
 
 fn now() -> u64 {
@@ -216,11 +219,21 @@ fn load(cfg: &Config) -> Option<Saved> {
 }
 
 fn save(cfg: &Config, progress: Progress, wrote_disk: bool, running: bool) {
+    write_state(cfg, progress, wrote_disk, running, false);
+}
+
+/// [`save`] by the supervisor that has taken the start.
+fn save_claimed(cfg: &Config, progress: Progress, wrote_disk: bool, running: bool) {
+    write_state(cfg, progress, wrote_disk, running, true);
+}
+
+fn write_state(cfg: &Config, progress: Progress, wrote_disk: bool, running: bool, claimed: bool) {
     let s = Saved {
         progress,
         wrote_disk,
         running,
         at: now(),
+        claimed,
     };
     let text = serde_json::to_string(&s).unwrap_or_default();
     if let Err(e) = crate::sys::write_atomic(&cfg.state_path(), &text) {
@@ -519,60 +532,114 @@ fn launch(cfg: &Config) -> Reply {
     Reply::Started
 }
 
-/// `/tmp/safyre-install`, made fresh and ours: anything else at that path
-/// (a link, someone else's folder) is moved out of the way first.
+/// `/tmp/safyre-install`, made ours: anything else at that path (a link,
+/// a file, someone else's folder or one others may write in) is moved
+/// aside first, and the folder is checked again once made. An error
+/// means no log files are written at all (the journal still gets it all).
 fn log_dir(cfg: &Config) -> std::io::Result<()> {
     let dir = &cfg.log_dir;
-    if let Ok(m) = fs::symlink_metadata(dir) {
-        let ours = m.is_dir() && m.uid() == rustix::process::geteuid().as_raw();
-        if !ours {
-            if m.is_dir() {
-                fs::rename(dir, dir.with_extension(format!("old-{}", now())))?;
-            } else {
-                fs::remove_file(dir)?;
-            }
-        }
+    let uid = rustix::process::geteuid().as_raw();
+    match fs::symlink_metadata(dir) {
+        Ok(m) if usable_log_dir(&m, uid) => {}
+        // Renames the link itself, never what it points at.
+        Ok(_) => fs::rename(dir, dir.with_extension(format!("old-{}", now())))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o755)
-        .create(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o755))
+    match fs::DirBuilder::new().mode(0o755).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    // Someone may have put something there since we looked.
+    if !usable_log_dir(&fs::symlink_metadata(dir)?, uid) {
+        return Err(std::io::Error::other("the log folder isn't ours"));
+    }
+    Ok(())
 }
 
-fn readable_file(path: &Path) -> std::io::Result<File> {
-    OpenOptions::new()
-        .create(true)
+/// A folder root may write the logs into: a real folder (not a link),
+/// owned by `uid`, that nobody else can write to.
+fn usable_log_dir(m: &fs::Metadata, uid: u32) -> bool {
+    m.file_type().is_dir() && m.uid() == uid && m.permissions().mode() & 0o022 == 0
+}
+
+/// A new file `name` in the checked log folder, readable by everyone.
+/// Made with O_EXCL, which never follows a link.
+fn log_file(cfg: &Config, name: &std::ffi::OsStr) -> std::io::Result<File> {
+    let path = cfg.log_dir.join(name);
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let f = OpenOptions::new()
         .write(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o644)
-        .open(path)
+        .open(path)?;
+    f.set_permissions(fs::Permissions::from_mode(0o644))?;
+    Ok(f)
 }
 
 fn kill_group(pid: rustix::process::Pid, sig: rustix::process::Signal) {
     let _ = rustix::process::kill_process_group(pid, sig);
 }
 
-/// Run Anaconda on the written kickstart to its end, keeping the state
-/// file up to date; returns how it ended. Holds the lock throughout.
-pub fn supervise(cfg: &Config) -> Progress {
+/// Run Anaconda on the kickstart `Start` wrote, to its end, keeping the
+/// state file up to date; returns how it ended. Holds the lock throughout.
+/// `None`: refused, nothing run: another install is going, or there is
+/// no fresh, untaken start from [`handle`] (run by hand, or again).
+pub fn supervise(cfg: &Config) -> Option<Progress> {
+    let lock = open_lock(cfg).ok()?;
+    // A helper answering Status holds the lock for a moment: wait a little.
+    let began = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if began.elapsed() < Duration::from_secs(3) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => {
+                eprintln!("safyre-install-helper: an install is already going");
+                return None;
+            }
+        }
+    }
+    let fresh = load(cfg).is_some_and(|s| {
+        s.running
+            && !s.claimed
+            && s.progress == (Progress::Step { percent: 0 })
+            && now().saturating_sub(s.at) < START_GRACE.as_secs()
+    });
+    if !fresh || !cfg.ks_path().is_file() {
+        eprintln!("safyre-install-helper: no install was asked for");
+        let _ = lock.unlock();
+        return None;
+    }
+    save_claimed(cfg, Progress::Step { percent: 0 }, false, true);
+    let end = run_anaconda(cfg);
+    // Used up: it is never run a second time.
+    let _ = fs::remove_file(cfg.ks_path());
+    let _ = lock.unlock();
+    Some(end)
+}
+
+fn run_anaconda(cfg: &Config) -> Progress {
     let failed = |wrote_disk| Progress::Failed { wrote_disk };
-    let lock = match open_lock(cfg) {
-        Ok(f) => f,
+    let logs = match log_dir(cfg) {
+        Ok(()) => true,
         Err(e) => {
-            eprintln!("safyre-install-helper: no lock: {e}");
-            save(cfg, failed(false), false, false);
-            return failed(false);
+            eprintln!(
+                "safyre-install-helper: no log folder at {}: {e}; logging to the journal only",
+                cfg.log_dir.display()
+            );
+            false
         }
     };
-    if lock.lock().is_err() {
-        save(cfg, failed(false), false, false);
-        return failed(false);
-    }
-    if let Err(e) = log_dir(cfg) {
-        eprintln!("safyre-install-helper: no log folder: {e}");
-    }
-    let mut log = readable_file(&cfg.log_dir.join("anaconda.log")).ok();
+    let mut log = logs
+        .then(|| log_file(cfg, std::ffi::OsStr::new("anaconda.log")).ok())
+        .flatten();
     let mut journal = cfg
         .journal
         .then(|| {
@@ -605,7 +672,7 @@ pub fn supervise(cfg: &Config) -> Progress {
     paths.extend(std::env::split_paths(&path));
     let path = std::env::join_paths(paths).unwrap_or_default();
     let Some((program, args)) = cfg.anaconda.split_first() else {
-        save(cfg, failed(false), false, false);
+        save_claimed(cfg, failed(false), false, false);
         return failed(false);
     };
     let spawned = Command::new(program)
@@ -622,7 +689,7 @@ pub fn supervise(cfg: &Config) -> Progress {
         Ok(c) => c,
         Err(e) => {
             say(&format!("safyre-install: can't run {program}: {e}"));
-            save(cfg, failed(false), false, false);
+            save_claimed(cfg, failed(false), false, false);
             return failed(false);
         }
     };
@@ -659,7 +726,13 @@ pub fn supervise(cfg: &Config) -> Progress {
             Ok(line) => {
                 say(&line);
                 if let Some(p) = parse_anaconda_line(&line, &mut st) {
-                    save(cfg, p, st.wrote_disk(), true);
+                    // Done only once its exit status says so (below).
+                    let shown = if p == Progress::Done {
+                        Progress::Step { percent: 99 }
+                    } else {
+                        p
+                    };
+                    save_claimed(cfg, shown, st.wrote_disk(), true);
                     if matches!(p, Progress::Failed { .. }) && gave_up.is_none() {
                         // It would sleep 180 s now; it has nothing more to say.
                         kill_group(pid, rustix::process::Signal::TERM);
@@ -713,9 +786,11 @@ pub fn supervise(cfg: &Config) -> Progress {
             } else {
                 name
             };
-            let to = cfg.log_dir.join(name);
-            if fs::copy(f, &to).is_ok() {
-                let _ = fs::set_permissions(&to, fs::Permissions::from_mode(0o644));
+            if !logs {
+                continue;
+            }
+            if let (Ok(mut from), Ok(mut to)) = (File::open(f), log_file(cfg, name)) {
+                let _ = std::io::copy(&mut from, &mut to);
             }
         }
     }
@@ -724,8 +799,7 @@ pub fn supervise(cfg: &Config) -> Progress {
         drop(j.stdin.take());
         let _ = j.wait();
     }
-    save(cfg, end, st.wrote_disk(), false);
-    let _ = lock.unlock();
+    save_claimed(cfg, end, st.wrote_disk(), false);
     end
 }
 
@@ -1054,16 +1128,160 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let log = fixture(log);
             let st = state(tmp.path(), &[("FAKE_LOG", &log), ("FAKE_EXIT", code)]);
-            fs::create_dir_all(&st.cfg.dir).unwrap();
-            fs::write(st.cfg.ks_path(), "cmdline\n").unwrap();
-            assert_eq!(supervise(&st.cfg), want, "{log} {code}");
+            prepared(&st.cfg);
+            assert_eq!(supervise(&st.cfg), Some(want), "{log} {code}");
         }
         // Early-fail log cut before its failure lines, exit 0: still failed.
         let tmp = tempfile::tempdir().unwrap();
         let cut = tmp.path().join("cut.log");
         fs::write(&cut, "Configuring storage\n").unwrap();
         let st = state(tmp.path(), &[("FAKE_LOG", cut.to_str().unwrap())]);
-        assert_eq!(supervise(&st.cfg), Progress::Failed { wrote_disk: false });
+        prepared(&st.cfg);
+        assert_eq!(
+            supervise(&st.cfg),
+            Some(Progress::Failed { wrote_disk: false })
+        );
+    }
+
+    /// What `prepare` leaves for the supervisor: a kickstart and a fresh start.
+    fn prepared(cfg: &Config) {
+        private_dir(&cfg.dir).unwrap();
+        fs::write(cfg.ks_path(), "cmdline\n").unwrap();
+        save(cfg, Progress::Step { percent: 0 }, false, true);
+    }
+
+    #[test]
+    fn done_is_never_shown_before_the_exit_status() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = fixture("anaconda-ok.log");
+        // Says Complete!, then fails on its way out.
+        let mut st = state(
+            tmp.path(),
+            &[("FAKE_LOG", &log), ("FAKE_HANG", "1"), ("FAKE_EXIT", "1")],
+        );
+        let sys = sys_with(SIZES);
+        let start = Request::Start {
+            disk: "/dev/vdb".into(),
+        };
+        assert_eq!(handle(start, &mut st, &sys), Reply::Started);
+        let began = Instant::now();
+        let last = loop {
+            let r = handle(Request::Status, &mut st, &sys);
+            assert_ne!(r, Reply::Status(Progress::Done));
+            if matches!(r, Reply::Status(Progress::Failed { .. }))
+                || began.elapsed() > Duration::from_secs(20)
+            {
+                break r;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(last, Reply::Status(Progress::Failed { wrote_disk: true }));
+        settled(&st);
+    }
+
+    #[test]
+    fn supervise_needs_a_fresh_start_and_runs_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = fixture("anaconda-ok.log");
+        let st = state(tmp.path(), &[("FAKE_LOG", &log)]);
+        // Nothing prepared (`--supervise` run by hand): refused, nothing run.
+        private_dir(&st.cfg.dir).unwrap();
+        fs::write(st.cfg.ks_path(), "cmdline\n").unwrap();
+        assert_eq!(supervise(&st.cfg), None);
+        assert!(load(&st.cfg).is_none());
+        assert!(!st.cfg.log_dir.join("anaconda.log").exists());
+        // A start prepared long ago: refused too.
+        let old = Saved {
+            progress: Progress::Step { percent: 0 },
+            wrote_disk: false,
+            running: true,
+            at: now() - 120,
+            claimed: false,
+        };
+        fs::write(st.cfg.state_path(), serde_json::to_string(&old).unwrap()).unwrap();
+        assert_eq!(supervise(&st.cfg), None);
+        // Prepared: runs, and the kickstart is used up.
+        prepared(&st.cfg);
+        assert_eq!(supervise(&st.cfg), Some(Progress::Done));
+        assert!(!st.cfg.ks_path().exists());
+        // Run again with the same state: refused.
+        fs::write(st.cfg.ks_path(), "cmdline\n").unwrap();
+        assert_eq!(supervise(&st.cfg), None);
+        assert_eq!(load(&st.cfg).unwrap().progress, Progress::Done);
+    }
+
+    #[test]
+    fn supervise_while_one_runs_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let st = state(tmp.path(), &[]);
+        prepared(&st.cfg);
+        let held = open_lock(&st.cfg).unwrap();
+        held.lock().unwrap();
+        let began = Instant::now();
+        assert_eq!(supervise(&st.cfg), None);
+        assert!(began.elapsed() < Duration::from_secs(10));
+        held.unlock().unwrap();
+        // Its state is left alone.
+        assert_eq!(
+            load(&st.cfg).unwrap().progress,
+            Progress::Step { percent: 0 }
+        );
+    }
+
+    #[test]
+    fn log_dir_that_is_a_link_is_not_written_through() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = fixture("anaconda-ok.log");
+        let mut st = state(tmp.path(), &[("FAKE_LOG", &log)]);
+        let target = tmp.path().join("target");
+        fs::create_dir(&target).unwrap();
+        // The log folder sits in a folder we can't change, and is a link.
+        let parent = tmp.path().join("locked");
+        fs::create_dir(&parent).unwrap();
+        st.cfg.log_dir = parent.join("safyre-install");
+        std::os::unix::fs::symlink(&target, &st.cfg.log_dir).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+        prepared(&st.cfg);
+        let end = supervise(&st.cfg);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+        // The install still runs; no file was written through the link.
+        assert_eq!(end, Some(Progress::Done));
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+
+        // A link in a folder we can change: moved aside, a real folder made.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut st = state(tmp.path(), &[("FAKE_LOG", &log)]);
+        let target = tmp.path().join("target");
+        fs::create_dir(&target).unwrap();
+        st.cfg.log_dir = tmp.path().join("safyre-install");
+        std::os::unix::fs::symlink(&target, &st.cfg.log_dir).unwrap();
+        prepared(&st.cfg);
+        assert_eq!(supervise(&st.cfg), Some(Progress::Done));
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        let m = fs::symlink_metadata(&st.cfg.log_dir).unwrap();
+        assert!(m.is_dir());
+        assert!(st.cfg.log_dir.join("anaconda.log").exists());
+    }
+
+    #[test]
+    fn only_our_own_closed_folder_takes_logs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let me = rustix::process::geteuid().as_raw();
+        let dir = tmp.path().join("d");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let m = fs::symlink_metadata(&dir).unwrap();
+        assert!(usable_log_dir(&m, me));
+        // Someone else's.
+        assert!(!usable_log_dir(&m, me + 1));
+        // Others may write in it.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(!usable_log_dir(&fs::symlink_metadata(&dir).unwrap(), me));
+        // A link to our own folder.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let link = tmp.path().join("l");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(!usable_log_dir(&fs::symlink_metadata(&link).unwrap(), me));
     }
 
     #[test]
@@ -1076,6 +1294,7 @@ mod tests {
             wrote_disk: true,
             running: true,
             at: now() - 120,
+            claimed: true,
         };
         fs::write(st.cfg.state_path(), serde_json::to_string(&s).unwrap()).unwrap();
         let sys = sys_with(SIZES);
@@ -1106,7 +1325,8 @@ mod tests {
     #[test]
     fn kickstart_written_0600_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut st = state(tmp.path(), &[]);
+        // Anaconda takes a while: the kickstart is used up when it ends.
+        let mut st = state(tmp.path(), &[("FAKE_HANG", "2")]);
         // A file someone left there is replaced, not reused.
         fs::create_dir_all(&st.cfg.dir).unwrap();
         fs::write(st.cfg.ks_path(), "old").unwrap();

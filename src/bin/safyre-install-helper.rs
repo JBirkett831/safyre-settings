@@ -27,8 +27,11 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         None => serve(cfg),
         Some("--supervise") => {
-            let end = supervise(&cfg);
-            println!("safyre-install-helper: {end:?}");
+            // Refused (none asked for, or one is going): nothing was run.
+            match supervise(&cfg) {
+                Some(end) => println!("safyre-install-helper: {end:?}"),
+                None => std::process::exit(1),
+            }
         }
         Some("-h" | "--help") => println!("{USAGE}"),
         Some(a) => {

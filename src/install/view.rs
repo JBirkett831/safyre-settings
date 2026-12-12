@@ -75,6 +75,8 @@ pub struct InstallDrop {
     auto_started: bool,
     /// The disk last picked, kept across a fresh list.
     picked: Option<String>,
+    /// Restart was refused (the helper was still tidying up): ask again.
+    restart_due: bool,
 }
 
 impl InstallDrop {
@@ -85,6 +87,16 @@ impl InstallDrop {
             auto: None,
             auto_started: false,
             picked: None,
+            restart_due: false,
+        }
+    }
+
+    /// What to ask at each poll.
+    pub fn poll_request(&self) -> Request {
+        if self.restart_due {
+            Request::Restart
+        } else {
+            Request::Status
         }
     }
 
@@ -95,7 +107,7 @@ impl InstallDrop {
 
     /// Keep asking for the status every [`POLL`].
     pub fn polling(&self) -> bool {
-        matches!(self.phase, Phase::Installing { .. })
+        matches!(self.phase, Phase::Installing { .. }) || self.restart_due
     }
 
     /// Take the helper's answer; what to ask it next, if anything.
@@ -128,16 +140,23 @@ impl InstallDrop {
                 };
                 None
             }
-            Reply::Started if self.phase == Phase::Done => None,
+            Reply::Started if self.phase == Phase::Done => {
+                self.restart_due = false;
+                None
+            }
             Reply::Started => {
                 self.phase = Phase::Installing { percent: 0 };
                 None
             }
+            // Done, but the install is still being tidied up: Restart
+            // again at the next poll.
+            Reply::Busy if self.phase == Phase::Done => {
+                self.restart_due = true;
+                None
+            }
             // Another drop's install is going: show it.
             Reply::Busy => {
-                if self.phase != Phase::Done {
-                    self.phase = Phase::Installing { percent: 0 };
-                }
+                self.phase = Phase::Installing { percent: 0 };
                 Some(Request::Status)
             }
             Reply::Status(Progress::Step { percent }) => {
@@ -675,5 +694,40 @@ mod tests {
             Some(Request::Restart)
         );
         assert_eq!(d.reply(Reply::Status(Progress::Done), pick), None);
+    }
+
+    #[test]
+    fn restart_refused_while_finishing_is_asked_again() {
+        let mut d = InstallDrop::new();
+        let pick = |d: &[Disk]| (d.len() == 1).then(|| d[0].path.clone());
+        d.reply(
+            Reply::Disks(vec![disk("/dev/vda", "QEMU disk · 64 GB")]),
+            pick,
+        );
+        assert_eq!(
+            d.reply(Reply::Status(Progress::Done), pick),
+            Some(Request::Restart)
+        );
+        // The helper is still tidying up: Busy. Ask again at the next poll.
+        assert_eq!(d.reply(Reply::Busy, pick), None);
+        assert_eq!(d.phase, Phase::Done);
+        assert!(d.polling());
+        assert_eq!(d.poll_request(), Request::Restart);
+        assert_eq!(d.reply(Reply::Busy, pick), None);
+        assert_eq!(d.poll_request(), Request::Restart);
+        assert_eq!(d.reply(Reply::Started, pick), None);
+        assert!(!d.polling());
+        assert_eq!(d.phase, Phase::Done);
+
+        // The same for a Restart click.
+        let mut d = InstallDrop::new();
+        d.reply(Reply::Status(Progress::Done), no_auto);
+        assert_eq!(
+            d.click(Target::Button(B_RESTART)),
+            Some(Action::Send(Request::Restart))
+        );
+        d.reply(Reply::Busy, no_auto);
+        assert!(d.polling());
+        assert_eq!(d.poll_request(), Request::Restart);
     }
 }
