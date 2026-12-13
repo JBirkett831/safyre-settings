@@ -88,6 +88,8 @@ fn main() {
 }
 
 fn run() -> anyhow::Result<()> {
+    // Written in Inter, like the setup drop it leads to.
+    safyre_settings::text::prefer_inter();
     let el = EventLoop::<Ev>::with_user_event().build()?;
     let mut app = App {
         drop: InstallDrop::new(),

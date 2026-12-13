@@ -1,13 +1,28 @@
 //! The font: IBM Plex (as mako uses), else Inter, else fontconfig's sans.
+//! The Install drop asks for Inter first ([`prefer_inter`]), like setup.
 //! Loaded once; the scene measures with it, the renderer draws with it.
 
-use std::{path::Path, process::Command, sync::OnceLock};
+use std::{
+    path::Path,
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
+};
 
 const FONTS: [&str; 3] = [
     "/usr/share/fonts/ibm-plex-sans-fonts/IBMPlexSans-Regular.otf",
     "/usr/share/fonts/ibm-plex-mono-fonts/IBMPlexMono-Regular.otf",
-    "/usr/share/fonts/rsms-inter-fonts/Inter-Regular.ttf",
+    INTER,
 ];
+const INTER: &str = "/usr/share/fonts/rsms-inter-fonts/Inter-Regular.ttf";
+static PREFER_INTER: AtomicBool = AtomicBool::new(false);
+
+/// Use Inter (setup's font) before IBM Plex. Call before the first [`font`].
+pub fn prefer_inter() {
+    PREFER_INTER.store(true, Ordering::Relaxed);
+}
 
 /// A rasterised string: white RGBA pixels with coverage in alpha.
 pub struct Raster {
@@ -16,11 +31,15 @@ pub struct Raster {
     pub rgba: Vec<u8>,
 }
 
+/// The font files to try, in order.
+fn candidates(inter_first: bool) -> impl Iterator<Item = &'static str> {
+    inter_first.then_some(INTER).into_iter().chain(FONTS)
+}
+
 pub fn font() -> Option<&'static fontdue::Font> {
     static FONT: OnceLock<Option<fontdue::Font>> = OnceLock::new();
     FONT.get_or_init(|| {
-        let path = FONTS
-            .iter()
+        let path = candidates(PREFER_INTER.load(Ordering::Relaxed))
             .map(|p| p.to_string())
             .find(|p| Path::new(p).is_file())
             .or_else(|| {
@@ -171,5 +190,20 @@ mod tests {
         assert_eq!(lines, vec!["one two three", "four five six"]);
         let f = fit("a long sentence here", 12.0, width("a long…", 12.0) + 0.1);
         assert_eq!(f, "a long…");
+    }
+}
+
+#[cfg(test)]
+mod font_order_tests {
+    use super::*;
+
+    #[test]
+    fn settings_reads_plex_first() {
+        assert!(candidates(false).next().unwrap().contains("IBMPlex"));
+    }
+
+    #[test]
+    fn install_drop_reads_inter_first() {
+        assert_eq!(candidates(true).next(), Some(INTER));
     }
 }
